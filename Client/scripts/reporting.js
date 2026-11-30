@@ -384,7 +384,7 @@ async function renderStats(books, { statsSummaryRow, lowStockList, bestSellersLi
         : bestSellers.length
             ? bestSellers.map(function (item) {
                 return `<li class="list-group-item d-flex justify-content-between">
-                <span>${item.title}</span><span class="text-muted">${item.quantity} sold</span>
+                <span>${escapeBookHtml(item.title)}</span><span class="text-muted">${item.quantity} sold</span>
             </li>`;
             }).join('')
             : '<li class="list-group-item text-muted">No orders yet.</li>';

@@ -371,12 +371,13 @@ function showAssistantTyping() {
 async function sendAssistantMessage(text, retry = false) {
     const state = assistantState;
     if (state.busy) return;
+    if (!retry && !(text || '').trim()) return;
     state.send.disabled = true;
     try { await validateAssistantSession(); } catch (error) { state.send.disabled = false; state.status.textContent = error.message; return; }
     if (state.busy) return;
     let pending = retry ? JSON.parse(sessionStorage.getItem('assistantPending') || 'null') : null;
     text = (text || '').trim();
-    if (!pending && !text) return;
+    if (!pending && !text) { state.send.disabled = false; return; }
     state.busy = true; state.send.disabled = true; state.input.value = ''; state.status.textContent = 'Connecting to MIS…';
     state.controller = new AbortController();
     const generation = assistantGeneration, context = assistantContext();

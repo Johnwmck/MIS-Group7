@@ -34,20 +34,9 @@
     }
 
     // Taking a copy out never needs an inventory check, unlike adding one.
-    function removeOneCopy(bookId) {
-        const cartItems = loadCartFromStorage();
-        const item = cartItems.find(function (item) {
-            return item.bookId === bookId;
-        });
-
-        if (!item) return;
-
-        if (item.quantity > 1) {
-            item.quantity -= 1;
-            saveCartToStorage(cartItems);
-        } else {
-            removeCartItem(bookId);
-        }
+    async function removeOneCopy(bookId) {
+        try { await subtractPurchasedCartItems([{bookId, quantity:1}]); }
+        catch (error) { showPreviewMessage(error.message); }
     }
 
     function createPreviewItem(item, book) {
@@ -80,8 +69,8 @@
         removeButton.setAttribute('aria-label',
             (item.quantity > 1 ? 'Remove one copy of ' : 'Remove ') + book.title);
 
-        removeButton.addEventListener('click', function (event) {
-            removeOneCopy(book.id);
+        removeButton.addEventListener('click', async function (event) {
+            await removeOneCopy(book.id);
             cartCount.textContent = getCartItemCount(loadCartFromStorage());
             drawCartPreview(latestBooks);
 

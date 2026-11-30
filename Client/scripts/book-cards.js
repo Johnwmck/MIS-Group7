@@ -65,8 +65,7 @@ function createBookCard(book) {
         if (customerBusy) return;
         setCustomerBusy(true);
         try {
-            const current = loadCartFromStorage().find(item => item.bookId === book.id);
-            const error = await setCartQuantity(book.id, (current ? current.quantity : 0) + 1);
+            const error = await incrementCartQuantity(book.id, 1);
             if (error) { showCartToast(error, 'warning'); return; }
             updateCartCount();
             showCartToast('Book added to your cart.', 'success');

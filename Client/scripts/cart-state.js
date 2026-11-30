@@ -7,19 +7,50 @@ const CART_STORAGE_KEY = 'savedCart';
 
 // Cart entries store book IDs and quantities, then resolve current book data
 // from the catalog whenever the cart is displayed or purchased.
-function loadCartFromStorage() {
-    const saved = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || '[]');
-    return Array.isArray(saved) ? saved : (saved.items || []);
+function storageFeedback(message) {
+    let notice = document.getElementById('storageRecoveryNotice');
+    if (!notice && document.body) {
+        notice = document.createElement('p'); notice.id = 'storageRecoveryNotice';
+        notice.className = 'alert alert-warning'; notice.setAttribute('role', 'alert');
+        document.body.prepend(notice);
+    }
+    if (notice) notice.textContent = message;
 }
-
-function saveCartToStorage(cartItems) {
-    const saved = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || '[]');
-    localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ items: cartItems, assistantReceipts: saved.assistantReceipts || {} }));
+function readCartEnvelope() {
+    let raw;
+    try { raw = localStorage.getItem(CART_STORAGE_KEY); }
+    catch (_) { storageFeedback('Browser storage is unavailable. Cart changes cannot be saved.'); throw new Error('Browser storage is unavailable.'); }
+    let saved;
+    try { saved = JSON.parse(raw || '[]'); } catch (_) { saved = null; }
+    const source = Array.isArray(saved) ? saved : saved?.items;
+    const items = [], seen = new Set();
+    for (const item of Array.isArray(source) ? source : []) {
+        if (item && Number.isSafeInteger(item.bookId) && item.bookId > 0 && Number.isSafeInteger(item.quantity) && item.quantity > 0 && !seen.has(item.bookId)) {
+            items.push({bookId:item.bookId, quantity:item.quantity}); seen.add(item.bookId);
+        }
+    }
+    const receipts = Object.fromEntries(Object.entries(saved?.assistantReceipts || {}).filter(([key,value]) => key && Array.isArray(value) && value.every(v => typeof v === 'string')));
+    if (!Array.isArray(source) || items.length !== source.length) storageFeedback('Invalid saved cart entries were ignored. Review your cart. Pending purchases are preserved.');
+    return { items, assistantReceipts: receipts };
+}
+function loadCartFromStorage() { try { return readCartEnvelope().items; } catch (_) { return []; } }
+function writeCartEnvelope(saved) {
+    try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(saved)); }
+    catch (_) { storageFeedback('Cart could not be saved. Enable browser storage and retry.'); throw new Error('Cart could not be saved.'); }
+}
+function saveCartToStorage(items) { writeCartEnvelope({ ...readCartEnvelope(), items }); }
+function withCartLock(work) {
+    if (!navigator.locks) {
+        storageFeedback('Cart editing requires a browser with Web Locks support. Use a current browser over localhost or HTTPS.');
+        return Promise.reject(new Error('Safe cart editing is unavailable in this browser.'));
+    }
+    return navigator.locks.request('team7-cart', work);
 }
 
 // --- Post-purchase cleanup of the current shared cart ---
 
 function subtractPurchasedCartItems(purchasedItems) {
+    return withCartLock(() => {
     const purchasedQuantities = new Map();
     purchasedItems.forEach(function (item) {
         purchasedQuantities.set(item.bookId,
@@ -32,6 +63,7 @@ function subtractPurchasedCartItems(purchasedItems) {
             quantity: Math.max(0, item.quantity - (purchasedQuantities.get(item.bookId) || 0)) };
     }).filter(function (item) { return item.quantity > 0; });
     saveCartToStorage(remaining);
+    });
 }
 
 function getCartItemCount(cartItems) {
@@ -67,8 +99,10 @@ function getCartQuantityError(book, quantity) {
 
 }
 
-async function setCartQuantity(bookId, quantity) {
+async function setCartQuantity(bookId, quantity, increment = false) {
     const books = await loadBooksFromApi();
+    return withCartLock(() => {
+    if (increment) quantity += loadCartFromStorage().find(i => i.bookId === bookId)?.quantity || 0;
     const book = books.find(function (book) {
         return book.id === bookId;
     });
@@ -91,7 +125,9 @@ async function setCartQuantity(bookId, quantity) {
 
     saveCartToStorage(cartItems);
     return '';
+    });
 }
+function incrementCartQuantity(bookId, quantity = 1) { return setCartQuantity(bookId, quantity, true); }
 
 // --- Reconciliation after catalog/inventory changes ---
 // Optional preloaded books avoid another request when the page already has
@@ -99,6 +135,7 @@ async function setCartQuantity(bookId, quantity) {
 async function reconcileCart(books = null) {
     // Fetch before reading or changing cart state. A failed request preserves it.
     books = books || await loadBooksFromApi();
+    return withCartLock(() => {
     const cartItems = loadCartFromStorage();
     const updatedItems = [];
     const messages = [];
@@ -137,9 +174,11 @@ async function reconcileCart(books = null) {
     }
 
     return { cartItems: updatedItems, messages: messages };
+    });
 }
 
 function removeCartItem(bookId) {
+    return withCartLock(() => {
     const cartItems = loadCartFromStorage();
 
     const remainingItems = cartItems.filter(function (item) {
@@ -147,6 +186,7 @@ function removeCartItem(bookId) {
     });
 
     saveCartToStorage(remainingItems);
+    });
 }
 
 
@@ -158,7 +198,7 @@ async function applyAssistantCartActions(actions, requestId, operation = {}) {
     };
     const run = async () => {
         check();
-        const saved = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || '[]');
+        const saved = readCartEnvelope();
         const receipts = saved.assistantReceipts || {};
         if (receipts[requestId]) return receipts[requestId];
         const books = await loadBooksFromApi(operation.signal);
@@ -166,7 +206,7 @@ async function applyAssistantCartActions(actions, requestId, operation = {}) {
         if (operation.validate) await operation.validate();
         check();
         // Re-read after the API call to preserve intervening manual additions.
-        const latest = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || '[]');
+        const latest = readCartEnvelope();
         if (latest.assistantReceipts?.[requestId]) return latest.assistantReceipts[requestId];
         const cart = loadCartFromStorage();
         const results = [], seen = new Set();
@@ -182,10 +222,10 @@ async function applyAssistantCartActions(actions, requestId, operation = {}) {
         }
         const updated = { ...(latest.assistantReceipts || {}), [requestId]: results };
         check();
-        localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ items: cart, assistantReceipts: updated }));
+        writeCartEnvelope({ items: cart, assistantReceipts: updated });
         window.dispatchEvent(new Event('cartchanged'));
         const count = document.getElementById('cartCount'); if (count) count.textContent = getCartItemCount(cart);
         return results;
     };
-    return navigator.locks ? navigator.locks.request('team7-cart', run) : run();
+    return withCartLock(run);
 }

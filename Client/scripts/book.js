@@ -196,12 +196,7 @@ addToCartButton.addEventListener('click', async function () {
             showCartToast('Please choose a whole-number quantity of at least 1.', 'warning');
             return;
         }
-        const existingItem = loadCartFromStorage().find(function (item) {
-            return item.bookId === bookId;
-        });
-
-        const currentQuantity = existingItem ? existingItem.quantity : 0;
-        const error = await setCartQuantity(bookId, currentQuantity + quantityToAdd);
+        const error = await incrementCartQuantity(bookId, quantityToAdd);
 
         if (error) {
             showCartToast(error, 'warning');

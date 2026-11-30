@@ -102,9 +102,9 @@ async function renderCart(extraMessages = []) {
             removeButton.textContent = 'Remove';
             removeButton.setAttribute('aria-label', 'Remove ' + book.title);
 
-            removeButton.addEventListener('click', function () {
+            removeButton.addEventListener('click', async function () {
                 if (cartBusy) return;
-                removeCartItem(item.bookId);
+                try { await removeCartItem(item.bookId); } catch (error) { storageFeedback(error.message); return; }
                 renderCart();
             });
 

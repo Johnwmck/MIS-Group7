@@ -141,3 +141,32 @@ remain a single write; cancellation after that write does not undo the committed
 Uncertain purchases retain their original request. Recovery checks the current account
 before replay and before showing confirmation; guest requests from a changed identity
 epoch are retained but cannot be replayed automatically under the new identity.
+
+
+Local repair verification — November 30, 2026: build succeeded with zero warnings
+and errors; 25 core checks and 105 combined checks passed (52 simulated-provider
+API, 25 browser acceptance, and 28 focused race/storage checks). No live MIS call
+was made. The isolated integration suite verified that existing store JSON was
+unchanged. Earlier dated verification counts above remain historical.
+
+Checkout confirmation/retry now releases controls after session lookup failures and
+preserves the original purchase request for recovery. An identity mismatch does not
+show a receipt. Guest recovery after an identity change directs the user to staff
+before another purchase. Invalid checkout selections do not erase pending purchases.
+Best Sellers escapes catalog titles. Manual Add uses an increment evaluated against
+the latest cart under the shared Web Lock; removals, reconciliation, and purchase
+cleanup use the same lock. Explicit quantity edits remain absolute. Browsers without
+Web Locks cannot edit the cart and receive a visible explanation; use a current
+browser over localhost or HTTPS. Invalid cart entries are ignored with feedback,
+while recoverable selections and assistant receipts remain available. Storage write
+failures are reported, never represented as successful cart changes. Blank assistant
+submissions leave Send available and do not contact the model.
+
+Manual verification: add a book while an assistant addition is pending and confirm
+both quantities survive; submit a blank assistant message then a normal one; disable
+network access during purchase confirmation, restore it, and retry the same purchase;
+switch accounts before retry and verify no receipt is shown; restore the original
+account and recover it. On a disposable browser profile, corrupt savedCart or
+checkoutState and verify feedback plus preserved pendingPurchase data. Use a title
+containing ampersands, angle brackets, and quotes in Best Sellers and confirm literal
+text. Do not corrupt production browser recovery data for testing.

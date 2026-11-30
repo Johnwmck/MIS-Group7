@@ -24,9 +24,34 @@ function saveCheckoutState(mode, items, requestKey = crypto.randomUUID()) {
     );
 }
 
+function readCheckoutStorage(key) {
+    try { return sessionStorage.getItem(key); }
+    catch (_) { storageFeedback('Browser storage is unavailable. Do not submit another purchase until storage is restored and any pending purchase is checked.'); return key === 'purchaseUncertain' ? 'true' : null; }
+}
+function readPendingPurchase() {
+    const raw = readCheckoutStorage('pendingPurchase');
+    if (!raw) return null;
+    try {
+        const value = JSON.parse(raw);
+        if (!value?.request || typeof value.request.requestKey !== 'string' || !/^[0-9a-f-]{36}$/i.test(value.request.requestKey) || !Array.isArray(value.request.items) || !value.request.items.length || !value.request.items.every(i => i && Number.isSafeInteger(i.bookId) && i.bookId > 0 && Number.isSafeInteger(i.quantity) && i.quantity > 0) || !['cart','buyNow'].includes(value.mode)) throw new Error();
+        return value;
+    } catch (_) {
+        storageFeedback('Pending purchase recovery data is unreadable. It has been preserved. Check order history or ask store staff before purchasing again.');
+        return null;
+    }
+}
 function loadCheckoutState() {
-    const savedState = sessionStorage.getItem(CHECKOUT_STORAGE_KEY);
-    return savedState ? JSON.parse(savedState) : null;
+    try {
+        const raw = readCheckoutStorage(CHECKOUT_STORAGE_KEY);
+        if (!raw) return null;
+        const value = JSON.parse(raw);
+        if (!value || !['cart','buyNow'].includes(value.mode) || typeof value.requestKey !== 'string' || !/^[0-9a-f-]{36}$/i.test(value.requestKey) || !Array.isArray(value.items) || !value.items.length ||
+            !value.items.every(i => i && Number.isSafeInteger(i.bookId) && i.bookId > 0 && Number.isSafeInteger(i.quantity) && i.quantity > 0 && Number.isFinite(i.price) && i.price >= 0)) throw new Error();
+        return value;
+    } catch (_) {
+        storageFeedback('Saved checkout selection is invalid. Review your cart. Any pending purchase remains preserved for confirmation.');
+        return null;
+    }
 }
 
 function clearCheckoutState() {

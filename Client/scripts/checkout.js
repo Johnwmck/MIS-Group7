@@ -28,11 +28,11 @@ let checkoutState = loadCheckoutState();
 let checkoutCustomer = null;
 let checkoutBusy = false;
 let checkoutReady = false;
-let purchaseUncertain = sessionStorage.getItem('purchaseUncertain') === 'true';
+let purchaseUncertain = readCheckoutStorage('purchaseUncertain') === 'true' || Boolean(readCheckoutStorage('pendingPurchase'));
 let checkoutQuote = null;
 const rewardsSelect = document.getElementById('rewardsSelect');
 const retryPurchaseButton = document.getElementById('retryPurchaseButton');
-retryPurchaseButton.hidden = !sessionStorage.getItem('pendingPurchase');
+retryPurchaseButton.hidden = !readCheckoutStorage('pendingPurchase');
 async function loadCheckoutQuote() {
     const response = await fetch('/api/orders/quote', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: checkoutState.items, redeemPoints: Number(rewardsSelect.value) || 0 }) });
@@ -285,9 +285,12 @@ checkoutForm.addEventListener('submit', async function (event) {
         sessionStorage.setItem('pendingPurchase', JSON.stringify({ request, mode: checkoutState.mode, context: localStorage.getItem('accountChanged') }));
         order = await createOrderInApi(request);
     } catch (error) {
+        checkoutBusy = false;
         purchaseUncertain = Boolean(error.uncertain);
+        try {
         if (purchaseUncertain) sessionStorage.setItem('purchaseUncertain', 'true');
         else { sessionStorage.removeItem('purchaseUncertain'); sessionStorage.removeItem('pendingPurchase'); }
+        } catch (_) { purchaseUncertain = true; storageFeedback('Storage is unavailable. Restore storage before attempting purchase recovery.'); }
         retryPurchaseButton.hidden = !purchaseUncertain;
         checkoutReady = false;
         checkoutBusy = false;
@@ -301,11 +304,15 @@ checkoutForm.addEventListener('submit', async function (event) {
 });
 
 async function confirmPurchase(order, payment, mode) {
-    const pending = JSON.parse(sessionStorage.getItem('pendingPurchase') || 'null');
+    try {
+    purchaseUncertain = true;
+    checkoutReady = false;
+    retryPurchaseButton.hidden = false;
+    const pending = readPendingPurchase();
     const customer = await loadCurrentCustomerFromApi();
     if ((customer?.id ?? null) !== (order.customerId ?? null) ||
         (!order.customerId && pending?.context !== localStorage.getItem('accountChanged'))) {
-        showCheckoutMessage('Purchase confirmation is preserved for the original identity. Sign back in to recover it.');
+        showCheckoutMessage(order.customerId ? 'Purchase confirmation is preserved. Sign back into the original account and use Retry confirmation.' : 'Guest purchase may already be complete. Recovery is preserved, but this browser identity changed. Ask store staff to check the purchase before ordering again.');
         return;
     }
     // --- Confirmed success and local cleanup ---
@@ -332,13 +339,20 @@ async function confirmPurchase(order, payment, mode) {
         sessionStorage.removeItem('purchaseUncertain');
         sessionStorage.removeItem('pendingPurchase');
         retryPurchaseButton.hidden = true;
-        if (mode === 'cart') subtractPurchasedCartItems(order.items);
+        if (mode === 'cart') await subtractPurchasedCartItems(order.items);
         const reconciliation = mode === 'buyNow' ? await reconcileCart() : { messages: [] };
         showCheckoutMessage(reconciliation.messages.join(' '));
     } catch (error) {
         showCheckoutMessage('Your order was placed. Saved-cart cleanup could not finish; review your cart before buying again.');
     } finally {
         checkoutBusy = false;
+    }
+    } catch (error) {
+        showCheckoutMessage('The order may already be placed. Confirmation could not be verified. Use Retry confirmation; do not place another order.');
+    } finally {
+        checkoutBusy = false;
+        placeOrderButton.disabled = true;
+        retryPurchaseButton.disabled = false;
     }
 }
 
@@ -355,15 +369,17 @@ window.addEventListener('pageshow', function (event) {
 
 retryPurchaseButton.addEventListener('click', async () => {
     if (checkoutBusy) return;
-    const pending = JSON.parse(sessionStorage.getItem('pendingPurchase') || 'null');
-    if (!pending) return;
-    const currentCustomer = await loadCurrentCustomerFromApi();
-    if ((currentCustomer?.id ?? null) !== pending.request.expectedCustomerId || (!currentCustomer && pending.context !== localStorage.getItem('accountChanged'))) {
-        showCheckoutMessage('An uncertain purchase belongs to a different account. Sign back into that account to retry confirmation. The original request is preserved.');
-        return;
-    }
     checkoutBusy = true; retryPurchaseButton.disabled = true;
-    try { const order = await createOrderInApi(pending.request); await confirmPurchase(order, pending.request, pending.mode); }
-    catch (error) { showCheckoutMessage(error.message + ' The same request is preserved for retry.'); }
+    try {
+        const pending = readPendingPurchase();
+        if (!pending) { showCheckoutMessage('Recovery data is unavailable. Check order history or ask store staff before purchasing again.'); return; }
+        const currentCustomer = await loadCurrentCustomerFromApi();
+        if ((currentCustomer?.id ?? null) !== pending.request.expectedCustomerId || (!currentCustomer && pending.context !== localStorage.getItem('accountChanged'))) {
+            showCheckoutMessage(pending.request.expectedCustomerId ? 'Sign back into the original account to retry confirmation. The original request is preserved.' : 'Guest purchase may already be complete. Ask store staff to check it before ordering again; recovery data is preserved.');
+            return;
+        }
+        const order = await createOrderInApi(pending.request);
+        await confirmPurchase(order, pending.request, pending.mode);
+    } catch (error) { showCheckoutMessage('Confirmation is unavailable. The purchase may already be complete. Retry confirmation using the preserved request; do not place another order.'); }
     finally { checkoutBusy = false; retryPurchaseButton.disabled = false; }
 });
