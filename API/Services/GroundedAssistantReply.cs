@@ -10,9 +10,26 @@ public static class GroundedAssistantReply
     public static string Render(SemanticIntent intent, List<AssistantBookCard> books,
         List<(string Name, ToolOutcome Outcome)> facts)
     {
+        var selected = new List<string>();
+        foreach (var fact in facts.Where(f => f.Name is "get_book_details" or "store_information"))
+        {
+            using var document = JsonDocument.Parse(fact.Outcome.Content);
+            var data = document.RootElement;
+            if (data.TryGetProperty("error", out var error)) { selected.Add(error.GetString() ?? "Please clarify your request."); continue; }
+            foreach (var topic in intent.Topics)
+            {
+                var answer = fact.Name == "get_book_details" ? BookAnswer(topic, data) : PolicyAnswer(topic, data);
+                if (answer is not null && !selected.Contains(answer)) selected.Add(answer);
+            }
+        }
+        if (selected.Count > 0) return string.Join("\n\n", selected);
+        if (facts.Any(f => f.Name == "get_book_details") && intent.Kind != "recommend")
+            return "Would you like the book's description, author biography, price, availability, or series information?";
+        if (facts.Any(f => f.Name == "store_information"))
+            return "Which would you like to know about: returns, payment, rewards, membership, favorites, or current offers?";
         if (facts.Any(f => f.Name == "get_series") && books.Count > 0)
             return "Here is the catalog's reading order: " + string.Join(" → ", books.Select(b => b.Title)) +
-                ". Unavailable entries are included and labeled on their cards. This is reading sequence, not publication order. Adding to your cart does not reserve stock.";
+                ". Unavailable entries are included and labeled on their cards. This is reading sequence, not publication order.";
         if (books.Count > 0)
         {
             var filters = new List<string>();
@@ -23,26 +40,49 @@ public static class GroundedAssistantReply
             if (intent.Constraints.ExcludeIds.Count > 0) filters.Add("excluding your rejected selections");
             var lead = facts.Any(f => f.Name == "get_book_details") ? "Let's look at " + books[0].Title + ". " :
                 filters.Count > 0 ? "These catalog matches satisfy " + string.Join(", ", filters) + ". " : "These are the catalog selections we found. ";
-            return lead + "The cards show your current eligible prices and catalog availability. You can choose by title or position. No stock is reserved.";
+            return lead + "The cards show your current eligible prices and catalog availability. You can choose by title or position.";
         }
         foreach (var fact in facts.AsEnumerable().Reverse())
         {
             using var document = JsonDocument.Parse(fact.Outcome.Content);
             var data = document.RootElement;
             if (data.TryGetProperty("error", out var error)) return error.GetString() ?? "Please clarify your request.";
-            if (fact.Name == "store_information") {
-                var text = string.Join("\n", AssistantKnowledge.Faqs.Select(f => f.Answer));
-                if (data.TryGetProperty("balance", out var balance) && balance.ValueKind == JsonValueKind.Number)
-                    text = "Your current reward balance is " + balance.GetInt32() + " points.\n" + text;
-                var offers = data.GetProperty("promotions").EnumerateArray().Select(p =>
-                    p.GetProperty("name").GetString() + " — " + p.GetProperty("percentOff").GetDecimal().ToString("0.##") +
-                    "% off eligible books" + (p.GetProperty("membersOnly").GetBoolean() ? " for members" : " for everyone"));
-                return "Current offers: " + (offers.Any() ? string.Join("; ", offers) : "none active") + ".\n" + text;
-            }
             if (fact.Name == "lookup_order") return $"Order #{data.GetProperty("orderNumber")} was placed {data.GetProperty("placed")} for ${data.GetProperty("total").GetDecimal():0.00}. {data.GetProperty("status")} Open My Account for the saved receipt.";
             if (fact.Name == "list_genres") return "Available genres: " + string.Join(", ", data.GetProperty("genres").EnumerateArray().Select(g => g.GetProperty("genre").GetString())) + ". Which interests you?";
             if (fact.Name == "navigate") return "Use the button below to open " + data.GetProperty("page").GetString() + ".";
         }
-        return "I can help find catalog books, explain store policies, or prepare requested cart additions. Which would you like to explore? No cart changes were made.";
+        return "I can help find catalog books, explain store policies, or prepare requested cart additions. Which would you like to explore?";
     }
+    private static string? BookAnswer(string topic, JsonElement data)
+    {
+        var title = data.GetProperty("title").GetString();
+        string Text(string field) => data.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+        return topic switch {
+            "description" => string.IsNullOrWhiteSpace(Text("description")) ? $"The catalog has no description for {title}." : $"{title}: {Text("description")}",
+            "author" => string.IsNullOrWhiteSpace(Text("aboutTheAuthor")) ? $"The catalog has no biography for {Text("author")}." : $"{Text("author")}: {Text("aboutTheAuthor")}",
+            "price" => $"{title} is ${data.GetProperty("price").GetDecimal().ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} at your current eligible price.",
+            "availability" => $"{title}: {Text("availability")}.",
+            "series" => string.IsNullOrWhiteSpace(Text("series")) ? $"No series information is recorded for {title}." :
+                $"{title} belongs to {Text("series")}." + (data.TryGetProperty("seriesOrder", out var order) ? $" Its catalog reading sequence is {order}." : " No reading sequence is recorded."),
+            _ => null
+        };
+    }
+
+    private static string? PolicyAnswer(string topic, JsonElement data)
+    {
+        if (topic == "balance") return data.TryGetProperty("balance", out var balance) && balance.ValueKind == JsonValueKind.Number
+            ? $"Your current reward balance is {balance.GetInt32()} points." : "Sign in to see your own reward balance.";
+        if (topic == "promotions") {
+            var member = data.GetProperty("member").GetBoolean();
+            var offers = data.GetProperty("promotions").EnumerateArray()
+                .Where(p => member || !p.GetProperty("membersOnly").GetBoolean())
+                .Select(p => p.GetProperty("name").GetString() + " — " + p.GetProperty("percentOff").GetDecimal().ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
+                    "% off eligible books" + (p.GetProperty("membersOnly").GetBoolean() ? " for members" : " for everyone")).ToList();
+            return offers.Count == 0 ? "There are no active offers applicable to your current session." : "Current applicable offers: " + string.Join("; ", offers) + ". The best eligible offer applies per book; offers do not stack.";
+        }
+        var id = topic == "tax_rewards" ? "tax" : topic;
+        if (id is not ("returns" or "payment" or "tax" or "membership" or "favorites")) return null;
+        return AssistantKnowledge.Faqs.First(f => f.Id == id).Answer;
+    }
+
 }

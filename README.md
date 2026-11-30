@@ -272,3 +272,10 @@ of prices, stock, rewards or cart success. Reading-order descriptions use catalo
 sequence and include unavailable entries without applying cart capacity checks. Actual
 addition outcomes (including partial failures) are reported only after browser validation
 and the cart/receipt commit. This deliberately limits stylistic variety in factual answers.
+
+Information questions use a bounded semantic topic list (up to four topics per turn).
+Book descriptions and biographies are taken from catalog text, with explicit feedback
+when absent. Combined questions can select multiple fields. Policy answers include
+only requested policies; current offers and the signed-in points balance are included
+only when requested. Missing topic routing asks a short clarification rather than
+returning the entire FAQ. Raw model prose remains excluded from factual replies.

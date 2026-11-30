@@ -239,6 +239,8 @@ def run(browser=False):
             admin.call('PUT','/api/promotions/'+str(offer['id']),{**changed,'percentOff':offer['percentOff']})
             from semantic_conversations import run as run_semantic
             run_semantic(alice,guest,MockModel,books,check)
+            from response_selection import run as run_response_selection
+            run_response_selection(alice,Api(base),admin,MockModel,check)
             if browser:
                 from browser_checks import run_browser
                 run_browser(base,check)
