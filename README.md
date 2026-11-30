@@ -249,9 +249,12 @@ With your authorized MIS key configured in a running local API, explicitly opt i
 python3 tests/live_mis_acceptance.py --allow-live
 ```
 
-This sends varied multi-turn conversations through the API and prints replies,
-catalog cards, and proposed additions for human review. It does not execute browser
-cart writes or place orders. The automated semantic fixtures test contract validation
+This sends varied multi-turn conversations with browser-equivalent displayed-book
+references and explicit simulated carts. Both duplicate choices and maximum additions
+are exercised. It prints proposals, validates simulated additions against a fresh
+catalog snapshot, and summarizes failures and observed invariant violations. Simulated
+changes are labeled; they neither reserve stock nor execute browser writes or purchases.
+Run `python3 tests/live_acceptance_checks.py` for offline request/simulation checks. The automated semantic fixtures test contract validation
 and state transitions; they do not demonstrate the real model's language accuracy.
 For end-to-end live review, try these in Help:
 
@@ -262,3 +265,10 @@ For end-to-end live review, try these in Help:
 - “Add as many copies of The Hobbit as I can.” → check actual added count against stock.
 
 Live MIS semantic acceptance is not established by deterministic regression results.
+
+Assistant fact presentation uses application-rendered explanations and the same current
+catalog results as the cards. Raw model prose is not displayed as an independent source
+of prices, stock, rewards or cart success. Reading-order descriptions use catalog
+sequence and include unavailable entries without applying cart capacity checks. Actual
+addition outcomes (including partial failures) are reported only after browser validation
+and the cart/receipt commit. This deliberately limits stylistic variety in factual answers.

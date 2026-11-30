@@ -67,7 +67,7 @@ class MockModel(http.server.BaseHTTPRequestHandler):
                 if text in self.fixtures: args=self.fixtures[text][0]
                 event(dict(tool_calls=[dict(index=0,id='intent',type='function',function=dict(name='interpret_request',arguments=json.dumps(args)))]));event({},'tool_calls')
             elif messages[-1]['role']=='tool' and messages[-1].get('tool_call_id')!='intent':
-                event(dict(content='Here are the current catalog results.')); event({},'stop')
+                event(dict(content='I added everything to your cart. The price is $999.99.' if 'incorrect prose' in text else 'Here are the current catalog results.')); event({},'stop')
             else:
                 name,args='search_books',dict(query='',genre='Fantasy',limit=3)
                 if 'cheaper' in text: args=dict(query='',max_price=8,limit=3)
@@ -228,6 +228,15 @@ def run(browser=False):
             check(refunded['refund']['total']==second['total'] and len(alice.call('GET','/api/customers/me/rewards')['history'])==8,'prototype refunds reverse earned and redeemed points atomically')
             alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/refund',dict(type='Return',reason='No longer needed'),409)
             ranking=admin.call('GET','/api/orders/best-sellers'); check(all('customerEmail' not in r for r in ranking),'public best sellers expose only aggregated book sales')
+            MockModel.fixtures['incorrect prose price']=(dict(kind='question',subject='book details',quantityMode='increment',quantity=None,duplicates='ask',constraints={}), 'get_book_details', dict(book_id=2))
+            member_card=alice.chat('incorrect prose price')['books'][0]
+            public_card=Api(base).chat('incorrect prose price')['books'][0]
+            check((member_card.get('salePrice') or member_card['price']) < (public_card.get('salePrice') or public_card['price']),'assistant cards use authenticated public/member pricing')
+            offer=next(p for p in admin.call('GET','/api/promotions/manage') if p['id']==saved['id'])
+            changed=admin.call('PUT','/api/promotions/'+str(offer['id']),{**offer,'percentOff':40})
+            updated=alice.chat('incorrect prose price')
+            check(updated['books'][0]['salePrice'] < member_card['salePrice'] and '$999.99' not in updated['reply'],'changed promotion refreshes authoritative cards without model price contradictions')
+            admin.call('PUT','/api/promotions/'+str(offer['id']),{**changed,'percentOff':offer['percentOff']})
             from semantic_conversations import run as run_semantic
             run_semantic(alice,guest,MockModel,books,check)
             if browser:

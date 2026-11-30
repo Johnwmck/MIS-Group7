@@ -328,6 +328,11 @@ public sealed class AssistantTools
             books = store.Books.Where(b => b.SeriesName == names[0]).OrderBy(b => b.SeriesOrder ?? decimal.MaxValue).ThenBy(b => b.Id).Select(Copy).ToList();
         }
         var cards = books.Select(ToCard).ToList();
+        // Reading a series is independent of the browser cart and requested quantities.
+        if (!add) return new() { Books = cards, Content = JsonSerializer.Serialize(new {
+            entries = books.Select(b => new { b.Id, b.Title, b.SeriesOrder, price = EffectivePrice(b), availability = DescribeAvailability(b) }),
+            note = "Catalog reading order uses numeric seriesOrder; publication order is not available."
+        }, JsonOptions) };
         var duplicates = books.Where(b => Request.Cart.Any(i => i.BookId == b.Id)).ToList();
         // Duplicate policy comes from the validated interpretation of this customer turn.
         bool? include = Intent.Duplicates == "include" ? true : Intent.Duplicates == "missing" ? false : null;

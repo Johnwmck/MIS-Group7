@@ -16,6 +16,7 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
         var seenCalls = new Dictionary<string, ToolOutcome>();
         var additions = new HashSet<int>();
         string? toolError = null;
+        var facts = new List<(string Name, ToolOutcome Outcome)>();
         var conversation = contract.Read(request.Continuation);
         tools.Conversation = conversation;
         try
@@ -55,6 +56,7 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
                     {
                         outcome = tools.Execute(call.Function.Name, doc.RootElement);
                         seenCalls[signature] = outcome;
+                        facts.Add((call.Function.Name, outcome));
                         reply.Notes.AddRange(outcome.Notes);
                         using var result = JsonDocument.Parse(outcome.Content);
                         toolError = result.RootElement.TryGetProperty("error", out var errorText) ? errorText.GetString() : null;
@@ -70,6 +72,7 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         { throw new ModelFailure("timeout", "The assistant timed out. No cart changes were applied. Please retry a shorter request.", 504); }
         catch (JsonException) { throw new ModelFailure("invalid_response", "I could not safely interpret that request. No cart changes were applied. Please retry or clarify it."); }
+        reply.Reply = GroundedAssistantReply.Render(tools.Intent, reply.Books, facts);
         if (!tools.AwaitingClarification && tools.Intent.CanAdd) {
             foreach (var action in conversation.DeferredActions)
                 if (!reply.Actions.Any(a => a.Type == "addToCart" && a.BookId == action.BookId)) reply.Actions.Add(action);

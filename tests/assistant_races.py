@@ -113,4 +113,7 @@ def run(base, check):
         p.evaluate("applyAssistantCartActions([{bookId:1,quantity:99,quantityMode:'maximum'}],'maximum-stock')")
         p.evaluate("applyAssistantCartActions([{bookId:1,quantity:99,quantityMode:'maximum'}],'maximum-stock')")
         check(p.evaluate("loadCartFromStorage()[0].quantity===4 && readCartEnvelope().assistantReceipts['maximum-stock'][0].includes('Added 2')"),'maximum addition revalidates changed stock and retries without duplicates')
+        p.evaluate("loadBooksFromApi=async()=>[{id:1,title:'Available',status:'Active',inventory:4},{id:2,title:'Unavailable',status:'Active',inventory:0}];saveCartToStorage([]);void 0")
+        results=p.evaluate("applyAssistantCartActions([{bookId:1,quantity:1},{bookId:2,quantity:1}],'partial-outcome')")
+        check('Added 1' in results[0] and 'Could not add' in results[1] and p.evaluate('loadCartFromStorage().length===1'),'partial additions report committed successes and validation failures')
         browser.close()
