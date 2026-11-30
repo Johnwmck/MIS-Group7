@@ -13,3 +13,9 @@ tests/**/bin/
 tests/**/obj/
 tests/__pycache__/
 .test-artifacts/
+
+# Local diagnostics and editor/test caches
+*.log
+**/__pycache__/
+*.pyc
+.venv/

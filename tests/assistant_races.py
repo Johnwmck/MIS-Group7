@@ -80,4 +80,33 @@ def run(base, check):
         check(p.evaluate('loadCartFromStorage()[0].quantity===3'),'manual and assistant writes in separate tabs share cart coordination')
         p.evaluate('removeCartItem(1)');q.evaluate('incrementCartQuantity(1,1)');p.evaluate('reconcileCart([{id:1,title:"Test",status:"Active",inventory:100}])')
         check(p.evaluate('loadCartFromStorage()[0].quantity===1'),'removal and reconciliation retain subsequent additions')
+        # Load the actual Favorites script, including its handler and UI feedback.
+        p.evaluate("""() => {
+            for (const id of ['cartCount','favoritesMessages','favoritesEmptyMessage','favoritesContents','favoritesTableBody']) {
+                const element=document.createElement('div'); element.id=id; document.body.appendChild(element);
+            }
+            window.favoritesReady=Promise.resolve(); window.favoritesLoadError=null;
+            window.favoritesAvailable=true; window.reconcileFavorites=()=>[];
+            window.updateFavoriteDisplays=()=>{};
+        }""")
+        p.add_script_tag(path=str(ROOT/'Client/scripts/favorites.js'))
+        p.wait_for_function('!favoritesBusy')
+        p.evaluate("""() => {
+            saveCartToStorage([{bookId:1,quantity:1}]);
+            window.favoriteBook={id:1,title:'Test',status:'Active',inventory:100};
+            window.favoriteCatalogRequests=[];
+            loadBooksFromApi=()=>new Promise(resolve=>favoriteCatalogRequests.push(()=>resolve([favoriteBook])));
+            window.favoriteAdd=addFavoriteToCart(favoriteBook);
+        }""")
+        p.wait_for_function('favoriteCatalogRequests.length===1 && favoritesBusy')
+        p.evaluate("window.favoriteAssistant=applyAssistantCartActions([{bookId:1,quantity:1}],'favorites-race');void 0")
+        p.wait_for_function('favoriteCatalogRequests.length===2')
+        p.evaluate('favoriteCatalogRequests[1]()'); p.evaluate('favoriteAssistant')
+        receipt=p.evaluate("readCartEnvelope().assistantReceipts['favorites-race']")
+        assert p.evaluate('loadCartFromStorage()[0].quantity===2')
+        p.evaluate('favoriteCatalogRequests[0]()'); p.evaluate('favoriteAdd')
+        check(p.evaluate('loadCartFromStorage()[0].quantity===3') and
+              p.evaluate("readCartEnvelope().assistantReceipts['favorites-race']")==receipt and
+              p.evaluate("!favoritesBusy && cartCount.textContent==='3' && favoritesMessages.textContent==='Test added to your cart.'"),
+              'actual Favorites handler preserves concurrent assistant addition, receipt, and UI feedback')
         browser.close()

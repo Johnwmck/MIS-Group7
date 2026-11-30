@@ -1,218 +1,200 @@
 # Team 7 Books
 
-MIS 321 Team 7 bookstore: a same-origin ASP.NET Core API and browser client, with
-JSON persistence, customer membership, staff tools, and a university MIS assistant.
-This is a class prototype: no real payment, shipment, tracking, or email delivery occurs.
+A local MIS 321 bookstore with catalog search, favorites, demo checkout, customer
+accounts, rewards, staff inventory/reporting, and an MIS-hosted AI assistant.
+Payments are simulated: no money is charged, books shipped, or emails sent.
 
-## Start locally
+## Requirements
 
-Install the **.NET 10 SDK**, then run from the repository root:
+- **.NET 10 SDK** (not just the runtime). Check with `dotnet --version`.
+- A current Chrome, Edge, Firefox, or Safari with JavaScript, browser storage, and
+  Web Locks enabled. Open the app on **localhost**; Web Locks require a secure
+  context (localhost or HTTPS). Cart editing is disabled when unavailable.
+- Internet for initial .NET restore, Bootstrap 5.3.3 from jsDelivr, Google Fonts,
+  external book covers, and the optional MIS assistant. Covers have a local
+  placeholder; CDN outages can affect styling and interactive components.
+
+Running the application does **not** require Node, Python, Playwright, a database,
+a local model, or a separate frontend server.
+
+## Download and start
+
+Download the repository ZIP and extract it, or clone it using its repository URL.
+Open a terminal in the extracted **MIS-Group7** folder (containing `API` and `Client`).
+Keep the whole folder: the API serves the sibling `Client` directory and imports
+`Seed Data/Team7_SeedBooks.csv` on first startup.
+
+1. Copy `API/.env.example` to `API/.env` using your file manager. Do not overwrite an
+   existing `.env`. Replace the key placeholder with your authorized MIS key in a
+   local editor. All other settings can keep their defaults.
+2. From the repository root, run:
+
+   ```sh
+   dotnet restore API/Team7Books.Api.csproj
+   dotnet run --project API/Team7Books.Api.csproj --launch-profile http
+   ```
+
+3. Open **http://localhost:5187**. Keep the terminal open. Press **Ctrl+C** to stop;
+   run the same command again to restart. Restarting preserves saved store data.
+
+You can skip the file-copy step and enter a key at the hidden terminal prompt.
+Interactive Development startup prompts only when a usable key is missing. Empty
+input or Ctrl+C cancels startup. The prompt optionally saves the key to `API/.env`
+(default **No**); otherwise it lasts only for that server process.
+
+### Run without the assistant
+
+The store supports browsing, accounts, staff tools, and purchases without a key.
+A noninteractive launch skips the key prompt. On macOS/Linux:
 
 ```sh
-dotnet run --project API/Team7Books.Api.csproj --launch-profile http
+dotnet run --project API/Team7Books.Api.csproj --launch-profile http < /dev/null
 ```
 
-Open **http://localhost:5187**. No separate frontend server, Node installation, or
-database is needed. Keep the terminal open; Ctrl+C stops the server. Bootstrap,
-fonts, and external cover images use internet access. Covers have local fallbacks.
+On Windows Command Prompt:
 
-On an interactive Development launch, if no MIS key is configured, startup pauses
-and asks for an authorized university key **without echoing it**. Enter cancels
-startup when the input is empty; Ctrl+C cancels too. The key becomes an environment
-variable for that API process. The terminal then offers to save it for future
-launches in `API/.env`; the default is **No**, which keeps it process-only.
-Saving preserves other settings, uses atomic file replacement, and sets owner-only
-read/write permissions on macOS/Linux. On Windows the file inherits directory
-permissions. `.env` is plaintext local configuration, not encrypted storage.
-Never paste a key into chat or commit it.
+```bat
+dotnet run --project API/Team7Books.Api.csproj --launch-profile http < NUL
+```
 
-If an environment or `.env` key already exists, there is no prompt. Redirected,
-non-interactive, and non-Development launches never wait for terminal input. They
-start the store and explain missing assistant configuration in the terminal and UI.
+The assistant reports missing configuration instead of producing simulated answers.
 
-Alternatively, copy `API/.env.example` to `API/.env` and edit it locally before
-starting. The example contains placeholders only. The API resolves this directory
-explicitly, so launching from the repository root works. Real environment variables
-override `.env`; hosting does not require a file. The API and provider transport
-never send the credential to the browser or include provider response bodies in errors.
+## MIS configuration
 
-| Setting | Default / purpose |
+`API/.env` is read from the API project directory, including when launched from the
+repository root. Environment variables override the file; command-line configuration
+is also supported. Restart after editing configuration. To replace a key, edit
+`MIS_LLM_KEY` locally, stop the API, then start it again. If an environment key is
+set, update or unset that override too.
+
+| Setting | Default |
 | --- | --- |
-| `MIS_LLM_KEY` | Authorized university API key; canonical spelling |
-| `MIS_LLM_KeY` | Handout alias, also accepted; canonical spelling wins if both environment spellings exist |
+| `MIS_LLM_KEY` | Your authorized key; `MIS_LLM_KeY` is also accepted |
 | `MIS_LLM_ENDPOINT` | `https://local-llm.uamishub.com/v1` |
 | `MIS_LLM_MODEL` | `qwen3.8-27b` |
-| `MIS_LLM_TIMEOUT_SECONDS` | 150 seconds for a whole assistant turn; bounded 5–300 |
-| `MIS_LLM_MAX_TOKENS` | 1800 per provider round; bounded 128–4096 |
+| `MIS_LLM_TIMEOUT_SECONDS` | `150` (5–300) |
+| `MIS_LLM_MAX_TOKENS` | `1800` (128–4096 per provider round) |
 
-A newly issued MIS key can be **pending or lack model access**. A 403/404 response
-asks you to confirm access to `qwen3.8-27b` with the university; regenerating the key
-is not the recommended fix. Missing keys, unauthorized credentials, model access,
-service failures, rate limits, cancellation, and timeouts are distinguished.
-“Configured” means a key exists; a successful chat is the live access check.
-There is no silent scripted fallback and no local model startup requirement.
+Use HTTPS for remote provider endpoints. Loopback HTTP is accepted for local tests.
+The key stays on the server. `.env` is ignored plaintext, not encrypted storage;
+never share it or put keys in browser code. Prompt-saved files have owner-only
+permissions on macOS/Linux; Windows files inherit directory permissions.
 
-## Customer experience
+The assistant uses streamed OpenAI-compatible requests through .NET HTTP, with
+thinking disabled. The browser receives complete validated replies. Tools search
+current catalog/pricing, explain policies, read the signed-in customer's orders,
+and prepare cart actions; they cannot purchase, refund, redeem, or administer.
+Cancel and Retry preserve action duplicate protection. Conversations are tab-scoped,
+continue across pages, and clear on identity/session changes. Server invalidation
+is checked during requests, on focus, and periodically.
 
-- Home and catalog share compact, full-cover tiles, visible sale/member badges,
-  favorites, stock indicators, and quick Add to Cart. The catalog retains search,
-  filters, sorting, URL state, and 48-book pages. Details show related series in
-  decimal reading order before other recommendations.
-- Guest favorites are saved in the browser. Signing in merges them with the
-  server account in one transaction, without duplicates. Guest entries are
-  cleared only after success; a failed merge preserves them for retry.
-- Registration, sign-in/out, account edits, saved card summaries, own order history,
-  and rewards use server accounts. Passwords use ASP.NET Core `PasswordHasher`.
-  An HttpOnly, SameSite=Strict cookie is revalidated against the saved account on
-  every request. Browser storage and supplied customer IDs cannot authorize access.
-- Carts remain in the browser across sign-in/out. Signed-in orders attach to the
-  authenticated account; guests can still check out. Registering with an old guest
-  order's email does not claim that order.
-- Checkout obtains current server prices and a rewards quote. It rejects changed
-  prices, changed account identity, unavailable books, and insufficient inventory.
-  A saved request key makes **Retry confirmation** safe after a lost response.
-  Do not discard an unconfirmed checkout: use its retry button to recover it.
-- Card entry is for demo cards only. The browser sends only brand, last four digits,
-  expiration, and name. Full card numbers are neither sent to the API nor persisted.
-- Existing whole-order returns/cancellations remain available for signed-in purchases
-  within 30 days. These are prototype receipts, not actual money transfers. Inventory
-  and rewards reverse atomically. There is no guest-return or exchange workflow.
+A configured key is **not** proof of model access. Live verification requires a
+successful chat with your authorized key. Automated tests use a deterministic
+provider substitute, not the university service.
 
-## Promotions and rewards
+## Accounts and demo purchases
 
-**Admin → Promotions & Rewards** creates and edits names, eligible books, percent
-discounts, start/end timestamps, public/member eligibility, and active state.
-Dates entered by the form use the browser's local time and are stored in UTC.
-Start is inclusive, end exclusive. Activate/deactivate does not override dates.
-Edits use revision tokens to reject stale changes.
+Register a customer from **Sign up**. Customer favorites, orders, and rewards are
+stored by the server. Guest favorites merge on sign-in. Carts remain in the browser
+across account changes. Guest purchases do not become account orders merely because
+registration later uses the same email.
 
-For each book, the **best eligible public or member percentage offer** applies;
-percentage discounts never stack. Unit prices round to cents, midpoint away from
-zero. Guests see the current public price plus a lower member-price teaser when
-available. Signed-in members see the price they will pay. Prices, banners, cart,
-checkout, assistant tools, and receipts use the same server rules.
-
-- Earn **1 point per whole dollar** of merchandise after promotions and redemption,
-  excluding tax. Points are available only after the order is successfully saved.
-- Redeem **100 points for $5**, in whole 100-point increments. Redemption cannot
-  exceed the existing balance or cover more than the merchandise subtotal.
-  For example, $4.99 of merchandise cannot use a $5 reward block.
-- Subtract rewards from discounted merchandise, then calculate **10% sales tax**,
-  rounded once on that subtotal. Current-purchase earnings cannot fund its redemption.
-- Each order has unique award/redemption ledger entries. A prototype refund reverses
-  its earnings and restores its redemption once. If those earnings were already
-  spent, the balance can go negative; future earnings offset it and redemption is
-  unavailable until sufficient points return.
-- Account pages show balance/history; confirmations, internal records, and CSVs show
-  savings and points. Revenue reports use saved totals after all discounts and refunds.
-
-The one-time migration retains the previous **Merry & Bright** offer as editable
-JSON data (20%, selected books, November 10–December 25, 2026 UTC). It adds an editable
-**Member bookshelf** offer (15%, books present during migration, November 1–December
-31, 2026 UTC). New books must be added to an offer explicitly. Staff can adjust these
-demo offers before December 3; no expired Halloween mechanism remains in code.
-
-## Assistant architecture
-
-The browser posts conversation text and current cart context to `/api/assistant/chat`.
-`MisModelClient` sends OpenAI-compatible streaming .NET HTTP requests with
-`chat_template_kwargs.enable_thinking=false`. It assembles SSE text and indexed tool
-argument fragments, verifies completion, and rejects truncated/invalid streams.
-Only complete replies reach the browser; the UI offers loading, Cancel, and Retry.
-This avoids exposing incomplete arguments and the provider's long non-streamed
-request timeout. The transport uses framework HTTP/JSON facilities without an SDK
-package dependency.
-
-The service limits history, response sizes, and tool rounds. Tools can search current
-catalog prices/availability, exclude authors, fetch book/series details, read current
-store policies/deals/rewards, read the signed-in customer's own order, prepare cart
-additions, and offer local navigation. They cannot order, redeem, refund, or administer
-the store. Identity always comes from the server cookie. An email/model-supplied ID
-is never proof of ownership.
-
-The browser confirms cart actions using shared cart validation. Cart selections and
-assistant action receipts are saved in one storage write, preventing duplicate adds
-on retries/restoration. Repeated tool calls for the same book are deduplicated.
-Cart count, preview, and the visible cart refresh after changes. Conversation context
-is tab-scoped across customer pages and cleared on identity changes.
-
-For Hunger Games, the series tool lists the catalog's four entries in reading order,
-including unavailable entries. It prepares available requested entries, explains
-skips, and asks whether to add extra copies when books are already in the cart. It
-does not promise titles absent from this catalog. Help FAQs and assistant policy
-facts share `API/Services/AssistantKnowledge.cs`.
-
-## Staff and authorization
-
-Development seed accounts:
+First-run Development staff accounts:
 
 | Role | Username | Password |
 | --- | --- | --- |
 | Administrator | `admin` | `admin123` |
 | Employee | `employee` | `employee123` |
 
-These are local demo credentials. Staff passwords are hashed in JSON. Employees
-can adjust inventory/availability and read order reports; only administrators can
-create/delete books, change catalog details, manage employees/promotions, inspect
-all rewards, and reset demo data. APIs enforce these roles independently of the UI.
-Employee edits cannot change posted price/title fields. Disabled employees and
-changed credentials invalidate their sessions.
+These are **local-demo credentials**. Employees manage availability/inventory and
+view reports; administrators also manage catalog details, employees, promotions,
+rewards, and reset. To use different initial passwords, set
+`BOOKSTORE_ADMIN_PASSWORD` and `BOOKSTORE_EMPLOYEE_PASSWORD` before the first launch.
+They are required for initial seeding outside Development. Existing staff are not
+replaced by restarting or changing seed-password settings.
 
-First startup/migration outside Development requires `BOOKSTORE_ADMIN_PASSWORD`
-and `BOOKSTORE_EMPLOYEE_PASSWORD`; these can also be set before a first local launch
-to replace the demo seed passwords. Existing staff are not overwritten on restart.
-Old browser-only staff records are ignored; recreate needed employees through Admin.
-For a later hosted instance, use HTTPS, persistent application/Data Protection storage,
-server environment variables, and non-demo staff credentials. Deployment is outside
-this local implementation.
+For demo checkout, use a made-up name, **any 16-digit number**, **any 3-digit CVV**,
+and an unexpired date up to 20 years ahead. No brand detection is performed. Only
+“Demo card,” last four digits, expiration, and name reach the API; full numbers and
+CVVs are not sent or saved.
 
-## JSON state, migration, and reset
+If purchase confirmation is interrupted, use **Retry confirmation**. It reuses the
+original request key instead of creating another order. Do not clear browser data
+or start another purchase while the result is uncertain. If identities changed,
+sign back into the original account. Guest recovery after an identity change needs
+staff review before another purchase. Invalid selections do not erase pending
+purchase recovery data.
 
-Runtime state remains **`API/App_Data/bookstore-state.json`**, Git-ignored and excluded
-from publish output. `Bookstore__StatePath` and `Bookstore__SeedPath` select alternate
-files. Only one API process can own a state file; a process lock prevents sharing.
-CSV remains bootstrap data and is never rewritten by purchases.
+### Prices, rewards, and returns
 
-Version 1 loads conservatively and migrates once to version 2, adding promotions,
-staff, rewards, and session identifiers. Exact ISBN strings, decimal series sequences,
-inventory, custom descriptions/biographies, customers/favorites, and historical order
-snapshots are retained. The existing conservative catalog-metadata migration remains.
-Only the former derived `salePrice` cache is removed; original list prices and amounts
-paid are retained. Historical orders receive no retroactive points.
+- The best eligible public/member percentage discount applies; offers do not stack.
+  Promotion starts are inclusive and ends exclusive. Admin-entered dates use local
+  browser time and are stored in UTC. Seed offers have fixed dates; expired offers
+  can be edited in Admin.
+- Earn one point per whole dollar of merchandise after discounts/redemption, before
+  tax. Redeem 100 existing points for $5 in whole blocks, limited by merchandise
+  subtotal and balance. New earnings cannot pay for the same order.
+- Sales tax is 10% after discounts and rewards. The server calculates all totals.
+- Signed-in customers can request whole-order demo returns/cancellations within
+  30 days. Inventory and rewards reverse once. Spent earnings can leave a negative
+  balance after reversal; future earnings offset it. There are no guest returns,
+  exchanges, real refunds, shipment tracking, or email delivery.
 
-Every mutation builds a detached snapshot. Order insertion, inventory deduction,
-optional saved card, reward redemption, and earning are validated and written together,
-using a flushed temporary file and atomic replacement before publishing live state.
-Failed writes do not apply partial changes. Malformed/incomplete snapshots stop startup
-without reset. Back up the state file before recovery; never delete it merely to start.
+## Saved data, backup, and reset
 
-**Admin Reset Demo Data is destructive:** restores the seed catalog and default offers,
-deletes customers/favorites/orders/rewards, and resets their counters. Server staff
-accounts remain, including the authorized administrator session. The initiating
-browser's demo cart, checkout, favorites, and chat are cleared; other tabs should
-refresh. Old customer cookies cannot regain a later account that reused an ID.
+The first run imports the checked-in CSV into **`API/App_Data/bookstore-state.json`**.
+Later starts load this file, retaining customers, staff, catalog edits, orders,
+promotions, and rewards. JSON writes are atomic; one API process can own a state file.
+The CSV is seed data, not a live inventory file. Existing supported snapshots migrate
+without changing exact ISBN strings or historical order amounts.
 
-See [checkout contract](API/ORDER-CONTRACT.md) and [local handoff](HANDOFF.md).
+**Backup:** stop the API with Ctrl+C, then copy `API/App_Data/bookstore-state.json`
+to a safe location outside the repository. Keep backups private: they contain
+customer information and password hashes. To restore, stop the API, retain a copy
+of the current file, replace it with the backup, and restart. Browser carts and
+pending requests are separate and are not part of this backup. Sign in again if a
+restored session is rejected. There is no automatic backup service.
 
-## Verification
+**Admin → Reset Demo Data is destructive:** it restores the seed catalog and default
+offers and removes customers, their favorites, orders, rewards, and associated
+counters. Server staff accounts remain. The initiating browser clears its cart,
+checkout, guest favorites, conversation history, and purchase recovery markers.
+Other tabs/browsers must refresh and review their own local selections.
+Back up first; never reset as a workaround for an uncertain purchase or corrupt file.
 
-From the root:
+Optional `Bookstore__StatePath` and `Bookstore__SeedPath` select alternative files;
+use absolute paths to avoid working-directory ambiguity. Runtime data, local
+credentials, and build/test artifacts are ignored and must not accompany a download.
+
+## Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| SDK/target framework error | Install the .NET 10 SDK and check `dotnet --list-sdks`. |
+| Port 5187 or state lock already in use | Stop the existing API terminal, then restart. Do not delete an active lock or state file. |
+| Startup waits for a key | Enter it privately, configure `.env`, or use the no-assistant command above. |
+| Key edit has no effect | Restart; check whether an environment variable overrides `.env`. |
+| MIS 401 | Check that the configured credential is valid. |
+| MIS 403/404 | Confirm university activation, endpoint, and access to the configured model. |
+| Rate limit, timeout, unavailable provider | Retry later; Cancel remains available. Check network access. |
+| Corrupt saved JSON prevents startup | Preserve the file and restore a known-good backup; do not delete it to force seeding. |
+| Cart/storage limitation | Allow browser storage and use a browser supporting Web Locks on localhost. Preserve uncertain purchase data. |
+| Missing styles or component behavior | Check access to jsDelivr/Google Fonts; covers have a local fallback. |
+
+## Tests
+
+Run from the repository root. .NET checks need only the SDK. Integration checks
+also need Python 3; terminal-prompt checks require macOS/Linux. Build before running
+Python tests, which launch the compiled API:
 
 ```sh
 dotnet build API/Team7Books.Api.csproj
-dotnet run --project tests/Core/Team7Books.Checks.csproj -- "$PWD"
+dotnet run --project tests/Core/Team7Books.Checks.csproj
 python3 tests/integration.py
 python3 tests/key_prompt.py
 ```
 
-Tests use temporary state, including a **copy** of existing local data. Integration
-checks start loopback API and deterministic streaming-provider servers; they do not
-reset real data or establish live MIS model access. The terminal test uses a temporary
-project layout, pseudo-terminal, and throwaway key; it verifies hidden input, optional
-save, no repeat prompt, and cancelled startup. It requires macOS/Linux.
-
-Optional browser acceptance checks use Playwright Chromium by default. Set
-`PLAYWRIGHT_EXECUTABLE_PATH` to a browser executable or `PLAYWRIGHT_CHANNEL` to an installed channel such as `chrome`:
+Browser tests additionally require Playwright and a browser. Example for macOS/Linux:
 
 ```sh
 python3 -m venv /tmp/team7-browser-checks
@@ -221,41 +203,22 @@ python3 -m venv /tmp/team7-browser-checks
 /tmp/team7-browser-checks/bin/python tests/integration.py --browser
 ```
 
-This exercises registration, guest-favorite merge, chat cart actions/restoration,
-member checkout, a lost purchase response and safe retry, rewards redemption, internal
-records/CSV, and desktop/mobile behavior. Screenshots go to ignored `.test-artifacts/`.
-The final live-provider check requires an authorized key with access to the configured
-MIS model; see the handoff for the remaining acceptance step.
+On Windows, use a temporary virtual environment and its `Scripts/python.exe` and
+`Scripts/pip.exe`. Playwright Chromium is the default. Alternatively set
+`PLAYWRIGHT_CHANNEL=chrome` or `PLAYWRIGHT_EXECUTABLE_PATH` to an installed browser.
+Tests cover pricing, persistence, ownership, refunds, simulated-provider transport,
+checkout recovery, browser flows, cart races, cancellation, and storage failures.
+They use isolated state and verify that existing store JSON is unchanged. Screenshots
+go to ignored `.test-artifacts/`. Test output gives current counts; passing simulated
+checks does not establish live MIS access.
 
-Repair verification: 25 core, 52 simulated-provider API, 22 browser acceptance, and
-11 focused browser race checks passed. These do not verify live MIS access.
-Browser race checks run with `tests/integration.py --browser`; no real store reset is used.
+## Source layout
 
+- `API/`: ASP.NET Core controllers, services, JSON models, and safe configuration example.
+- `Client/`: same-origin HTML, CSS, and browser JavaScript.
+- `Seed Data/`: source catalog CSV; `API/SeedData/`: catalog metadata baseline.
+- `tests/`: core, integration, terminal, browser, and concurrency regression checks.
+- [Checkout and persistence contract](API/ORDER-CONTRACT.md): request, ownership,
+  idempotency, and atomic persistence details.
 
-Local repair verification — November 30, 2026: build succeeded with zero warnings
-and errors; 25 core checks and 105 combined checks passed (52 simulated-provider
-API, 25 browser acceptance, and 28 focused race/storage checks). No live MIS call
-was made. The isolated integration suite verified that existing store JSON was
-unchanged. Earlier dated verification counts above remain historical.
-
-Checkout confirmation/retry now releases controls after session lookup failures and
-preserves the original purchase request for recovery. An identity mismatch does not
-show a receipt. Guest recovery after an identity change directs the user to staff
-before another purchase. Invalid checkout selections do not erase pending purchases.
-Best Sellers escapes catalog titles. Manual Add uses an increment evaluated against
-the latest cart under the shared Web Lock; removals, reconciliation, and purchase
-cleanup use the same lock. Explicit quantity edits remain absolute. Browsers without
-Web Locks cannot edit the cart and receive a visible explanation; use a current
-browser over localhost or HTTPS. Invalid cart entries are ignored with feedback,
-while recoverable selections and assistant receipts remain available. Storage write
-failures are reported, never represented as successful cart changes. Blank assistant
-submissions leave Send available and do not contact the model.
-
-Manual verification: add a book while an assistant addition is pending and confirm
-both quantities survive; submit a blank assistant message then a normal one; disable
-network access during purchase confirmation, restore it, and retry the same purchase;
-switch accounts before retry and verify no receipt is shown; restore the original
-account and recover it. On a disposable browser profile, corrupt savedCart or
-checkoutState and verify feedback plus preserved pendingPurchase data. Use a title
-containing ampersands, angle brackets, and quotes in Best Sellers and confirm literal
-text. Do not corrupt production browser recovery data for testing.
+This is a single-process local coursework application, not a public deployment.

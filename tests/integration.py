@@ -1,6 +1,6 @@
 """Isolated API checks and a deterministic streaming MIS substitute. Never touches live App_Data.
 Run: python3 tests/integration.py [--browser]
-Optional browser checks require Playwright and a local Chrome installation.
+Optional browser checks require Playwright Chromium or a configured browser.
 """
 import concurrent.futures, copy, hashlib, re, http.cookiejar, http.server, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]

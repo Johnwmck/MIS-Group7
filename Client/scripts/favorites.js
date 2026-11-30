@@ -150,11 +150,7 @@ async function addFavoriteToCart(book) {
     if (favoritesBusy) return;
     setFavoritesBusy(true);
     try {
-        const existingItem = loadCartFromStorage().find(function (item) {
-            return item.bookId === book.id;
-        });
-        const quantity = (existingItem ? existingItem.quantity : 0) + 1;
-        const error = await setCartQuantity(book.id, quantity);
+        const error = await incrementCartQuantity(book.id, 1);
 
         if (error) {
             showFavoritesMessage(error);

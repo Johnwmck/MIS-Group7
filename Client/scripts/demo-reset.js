@@ -10,7 +10,7 @@ function resetBrowserDemoData() {
     // Keep an unconfirmed-purchase marker: resetting selections must not
     // authorize a blind retry. Old catalog/order keys are unused and untouched.
     // Preserve the current Admin session so the person running the reset
-    // remains signed in when the seeded Admin account is restored on reload.
+    // remains signed in; reset preserves existing staff accounts.
 }
 
 // Reset the server first. Never clear selections when the reset fails.

@@ -17,7 +17,7 @@ maximum redeemable points, promotion savings, reward discount, taxable subtotal,
   "expectedTotal": 32.98,
   "expectedCustomerId": null,
   "newCard": {
-    "brand": "Visa", "last4": "4242", "expMonth": 12,
+    "brand": "Demo card", "last4": "4242", "expMonth": 12,
     "expYear": 2035, "nameOnCard": "Demo Customer"
   },
   "saveNewCard": false
