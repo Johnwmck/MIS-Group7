@@ -109,4 +109,8 @@ def run(base, check):
               p.evaluate("readCartEnvelope().assistantReceipts['favorites-race']")==receipt and
               p.evaluate("!favoritesBusy && cartCount.textContent==='3' && favoritesMessages.textContent==='Test added to your cart.'"),
               'actual Favorites handler preserves concurrent assistant addition, receipt, and UI feedback')
+        p.evaluate("loadBooksFromApi=async()=>[{id:1,title:'Test',status:'Active',inventory:4}];saveCartToStorage([{bookId:1,quantity:2}]);void 0")
+        p.evaluate("applyAssistantCartActions([{bookId:1,quantity:99,quantityMode:'maximum'}],'maximum-stock')")
+        p.evaluate("applyAssistantCartActions([{bookId:1,quantity:99,quantityMode:'maximum'}],'maximum-stock')")
+        check(p.evaluate("loadCartFromStorage()[0].quantity===4 && readCartEnvelope().assistantReceipts['maximum-stock'][0].includes('Added 2')"),'maximum addition revalidates changed stock and retries without duplicates')
         browser.close()

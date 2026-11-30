@@ -29,6 +29,9 @@ public sealed class AssistantTools
 
     private readonly IHttpContextAccessor context;
     public AssistantChatRequest Request { get; set; } = new();
+    public SemanticIntent Intent { get; set; } = new();
+    public ConversationState Conversation { get; set; } = new();
+    public bool AwaitingClarification { get; private set; }
     private System.Security.Claims.ClaimsPrincipal User => context.HttpContext?.User ?? new();
     public AssistantTools(BookstoreStore store, IHttpContextAccessor context) { this.store = store; this.context = context; }
     private bool Member => CustomerSession.Find(User, store.Customers) is not null;
@@ -113,9 +116,9 @@ public sealed class AssistantTools
     {
         try
         {
-            if (arguments.ValueKind != JsonValueKind.Object) return new() { Content = Error("Tool arguments must be an object.") };
-            if (name is "add_to_cart" or "add_series" && !HasCartIntent(Request.Messages.LastOrDefault()?.Content ?? "") && !IsDuplicateClarification())
-                return new() { Content = Error("Ask the customer to explicitly request cart additions first.") };
+            if (arguments.ValueKind != JsonValueKind.Object) return new() { Content = Error("I could not safely interpret that request. Please clarify it.") };
+            if (name is "add_to_cart" or "add_series" && (!Intent.CanAdd || Intent.QuantityMode == "total"))
+                return new() { Content = Error("I can add copies, but cannot set a final total. Use the Cart quantity control for that.") };
             return name switch
             {
                 "store_information" => StoreInformation(),
@@ -132,32 +135,8 @@ public sealed class AssistantTools
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException)
         {
-            return new ToolOutcome { Content = Error("The tool arguments were not valid. Use the declared field types and whole-number quantities.") };
+            return new ToolOutcome { Content = Error("I could not safely interpret those details. Please clarify the book and whole-number quantity.") };
         }
-    }
-
-    public static bool HasCartIntent(string text)
-    {
-        const System.Text.RegularExpressions.RegexOptions flags = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
-        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"\b(how|why|should I|don't|do not|not to|never)\b", flags)) return false;
-        return System.Text.RegularExpressions.Regex.IsMatch(text.Trim(), @"^(please\s+)?(add|put|include)\b|\b(can|could|would|will) you (please )?(add|put|include)\b|^yes\b|^I (want|would like) (you )?to (add|put|include)\b", flags);
-    }
-
-    public static bool? DuplicateChoice(string text)
-    {
-        const System.Text.RegularExpressions.RegexOptions flags = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
-        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"\b(skip|exclude|without|no) (the )?(duplicates|extra copies)\b|\b(only|just) (the )?missing\b", flags)) return false;
-        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"\b(duplicates|extra copies|another copy)\b", flags) &&
-            !System.Text.RegularExpressions.Regex.IsMatch(text, @"\b(don't|do not|not)\b", flags)) return true;
-        return null;
-    }
-    private bool IsDuplicateClarification()
-    {
-        var latest = Request.Messages.LastOrDefault()?.Content ?? "";
-        var previous = Request.Messages.SkipLast(1).LastOrDefault(m => m.Role == "assistant")?.Content ?? "";
-        var priorRequest = Request.Messages.SkipLast(1).LastOrDefault(m => m.Role == "user")?.Content ?? "";
-        return !System.Text.RegularExpressions.Regex.IsMatch(latest, @"\b(how|why|should|what)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
-            DuplicateChoice(latest).HasValue && previous.Contains("already in your cart", StringComparison.OrdinalIgnoreCase) && HasCartIntent(priorRequest);
     }
 
     private static string Error(string message) => JsonSerializer.Serialize(new { error = message }, JsonOptions);
@@ -167,17 +146,19 @@ public sealed class AssistantTools
     private ToolOutcome SearchTool(JsonElement args)
     {
         var query = GetString(args, "query");
-        var genre = GetString(args, "genre");
-        var maxPrice = GetDecimal(args, "max_price");
+        var genre = Intent.Constraints.Genre ?? GetString(args, "genre");
+        var maxPrice = Intent.Constraints.MaxPrice ?? GetDecimal(args, "max_price");
         var limit = Math.Clamp(GetInt(args, "limit") ?? 4, 1, 6);
 
         var excluded = GetString(args, "exclude_author");
         var ids = args.TryGetProperty("exclude_ids", out var list) && list.ValueKind == JsonValueKind.Array ?
             list.EnumerateArray().Select(v => v.GetInt32()).ToHashSet() : new HashSet<int>();
+        ids.UnionWith(Intent.Constraints.ExcludeIds);
         var books = SearchBooks(query, genre, maxPrice, 1000)
+            .Where(b => (string.IsNullOrWhiteSpace(Intent.Constraints.Author) || b.Author.Contains(Intent.Constraints.Author, StringComparison.OrdinalIgnoreCase)) && !Intent.Constraints.ExcludeAuthors.Any(a => b.Author.Contains(a, StringComparison.OrdinalIgnoreCase)))
             .Where(b => (string.IsNullOrWhiteSpace(excluded) || !b.Author.Contains(excluded, StringComparison.OrdinalIgnoreCase)) && !ids.Contains(b.Id)).Take(limit).ToList();
         if (books.Count == 0)
-            return new ToolOutcome { Content = JsonSerializer.Serialize(new { results = Array.Empty<object>(), note = "No in-stock books matched. Try fewer words or a different genre." }, JsonOptions) };
+            return new ToolOutcome { Content = JsonSerializer.Serialize(new { results = Array.Empty<object>(), note = "No in-stock books satisfy these constraints. Ask which constraint the customer wishes to relax." }, JsonOptions) };
 
         var cards = books.Select(ToCard).ToList();
         var results = books.Select(book => new
@@ -254,17 +235,20 @@ public sealed class AssistantTools
     {
         var id = GetInt(args, "book_id");
         var title = GetString(args, "title");
-        var quantity = GetInt(args, "quantity") ?? 1;
+        var quantity = Intent.Quantity ?? 1;
         var book = id is null ? null : FindBook(id.Value);
 
         // Small models often lose ids between turns; a title is enough when it is unambiguous.
         if (book is null && !string.IsNullOrWhiteSpace(title))
         {
-            var matches = SearchBooks(title, null, null, 3);
-            var exact = matches.Where(match => match.Title.Equals(title.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+            var matches = ResolveTitle(title);
+            var exact = matches.Where(match => NormalizeTitle(match.Title) == NormalizeTitle(title)).ToList();
             if (exact.Count == 1) book = exact[0];
+            else if (matches.Count == 1) book = matches[0];
 
             else if (matches.Count > 0)
+            {
+                AwaitingClarification = true; Conversation.Candidates = matches.Select(b => b.Id).ToList();
                 return new ToolOutcome
                 {
                     Books = matches.Select(ToCard).ToList(),
@@ -274,13 +258,17 @@ public sealed class AssistantTools
                         candidates = matches.Select(match => new { id = match.Id, title = match.Title, author = match.Author })
                     }, JsonOptions)
                 };
+            }
         }
         if (book is null)
-            return new ToolOutcome { Content = Error("No book matched. Call search_books with the title to find its id, then add_to_cart again.") };
+            return new ToolOutcome { Content = Error("I could not identify that catalog title. Please provide the title, author, or edition.") };
 
         if (args.TryGetProperty("quantity", out var q) && GetInt(args, "quantity") is null)
             return new() { Content = Error("Quantity must be a whole number.") };
+        if (Intent.Kind == "resolve" && Conversation.Candidates.Count > 0 && !Conversation.Candidates.Contains(book.Id))
+            return new() { Content = Error("Choose one of the displayed editions, or make a new request.") };
         var inCart = Request.Cart.FirstOrDefault(i => i.BookId == book.Id)?.Quantity ?? 0;
+        if (Intent.QuantityMode == "maximum") quantity = Math.Min(1000, book.Inventory) - inCart;
         var error = quantity < 1 || quantity > 1000 ? "Quantity must be 1–1000." : GetAddToCartError(book, quantity + inCart);
         if (error != "") return new ToolOutcome { Content = Error(error) };
 
@@ -295,7 +283,7 @@ public sealed class AssistantTools
                 note = "Prepared only. The browser will validate inventory and confirm whether this was added."
             }, JsonOptions),
             Books = new() { ToCard(book) },
-            Action = new AssistantAction { Type = "addToCart", BookId = book.Id, Quantity = quantity, Title = book.Title }
+            Action = new AssistantAction { Type = "addToCart", BookId = book.Id, Quantity = quantity, QuantityMode = Intent.QuantityMode, Title = book.Title }
         };
     }
 
@@ -331,6 +319,7 @@ public sealed class AssistantTools
     {
         var name = GetString(args, "name");
         if (string.IsNullOrWhiteSpace(name)) return new() { Content = Error("Specify a series name.") };
+        Conversation.Focus = name;
         List<Book> books;
         lock (store.SyncRoot)
         {
@@ -340,11 +329,14 @@ public sealed class AssistantTools
         }
         var cards = books.Select(ToCard).ToList();
         var duplicates = books.Where(b => Request.Cart.Any(i => i.BookId == b.Id)).ToList();
-        // The customer's words resolve duplication; a model flag cannot grant permission.
-        bool? include = DuplicateChoice(Request.Messages.LastOrDefault()?.Content ?? "");
+        // Duplicate policy comes from the validated interpretation of this customer turn.
+        bool? include = Intent.Duplicates == "include" ? true : Intent.Duplicates == "missing" ? false : null;
         if (add && duplicates.Count > 0 && include is null)
+        {
+            AwaitingClarification = true;
             return new() { Books = cards, Content = JsonSerializer.Serialize(new { error = "Some of these books are already in your cart. Would you like extra copies, or only the missing entries?", alreadyInCart = duplicates.Select(b => b.Title) }, JsonOptions) };
-        var quantity = GetInt(args, "quantity") ?? 1;
+        }
+        var quantity = Intent.Quantity ?? 1;
         if (quantity < 1 || quantity > 1000 || (args.TryGetProperty("quantity", out _) && GetInt(args, "quantity") is null)) return new() { Content = Error("Use a whole-number quantity of 1–1000.") };
         var actions = new List<AssistantAction>();
         var skipped = new List<string>();
@@ -352,13 +344,38 @@ public sealed class AssistantTools
         {
             var old = Request.Cart.FirstOrDefault(i => i.BookId == b.Id)?.Quantity ?? 0;
             if (add && old > 0 && include == false) { skipped.Add(b.Title + ": already in cart"); continue; }
-            var error = GetAddToCartError(b, old + quantity);
+            var copies = Intent.QuantityMode == "maximum" ? Math.Min(1000, b.Inventory) - old : quantity;
+            var error = copies < 1 ? "No additional copies are available." : GetAddToCartError(b, old + copies);
             if (error != "") { skipped.Add(b.Title + ": " + error); continue; }
-            if (add) actions.Add(new() { Type = "addToCart", BookId = b.Id, Quantity = quantity, Title = b.Title });
+            if (add) actions.Add(new() { Type = "addToCart", BookId = b.Id, Quantity = copies, QuantityMode = Intent.QuantityMode, Title = b.Title });
         }
         return new() { Books = cards, Actions = actions, Notes = skipped, Content = JsonSerializer.Serialize(new {
             entries = books.Select(b => new { b.Id, b.Title, b.SeriesOrder, price = EffectivePrice(b), availability = DescribeAvailability(b) }),
-            skipped, prepared = actions.Count, note = "Only catalog entries are included. Browser confirmation is required for additions." }, JsonOptions) };
+            skipped, prepared = actions.Count, note = "Catalog reading order uses numeric seriesOrder. Publication order is not available. Only catalog entries are included. Browser confirmation is required for additions." }, JsonOptions) };
+    }
+
+    public static string NormalizeTitle(string value) => new(value.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+    private List<Book> ResolveTitle(string title)
+    {
+        var key = NormalizeTitle(title);
+        if (key.Length < 2) return new();
+        lock (store.SyncRoot) {
+            var exact = store.Books.Where(b => NormalizeTitle(b.Title) == key).ToList();
+            if (exact.Count > 0) return exact.Select(Copy).ToList();
+            // Product resolution uses titles only, never topic/description hits.
+            var ranked = store.Books.Select(b => (Book:b, Name:NormalizeTitle(b.Title))).ToList();
+            var words = System.Text.RegularExpressions.Regex.Matches(title.ToLowerInvariant(), @"[\p{L}\p{N}]+")
+                .Select(m => m.Value).Where(w => w is not ("the" or "a" or "an")).ToList();
+            var prefix = ranked.Where(b => b.Name.Contains(key) || (words.Count > 0 && words.All(w => b.Name.Contains(w)))).Select(b => b.Book).Take(6).ToList();
+            if (prefix.Count > 0) return prefix.Select(Copy).ToList();
+            return ranked.Where(b => EditDistance(key, b.Name) <= Math.Max(1, key.Length / 12)).Take(6).Select(b => Copy(b.Book)).ToList();
+        }
+    }
+    private static int EditDistance(string a, string b) {
+        var row = Enumerable.Range(0, b.Length + 1).ToArray();
+        for (var i=1; i<=a.Length; i++) { var previous=row[0]; row[0]=i;
+            for (var j=1; j<=b.Length; j++) { var old=row[j]; row[j]=Math.Min(Math.Min(row[j]+1,row[j-1]+1),previous+(a[i-1]==b[j-1]?0:1)); previous=old; }
+        } return row[b.Length];
     }
 
     // --- Shared catalog/order helpers ---
@@ -383,6 +400,7 @@ public sealed class AssistantTools
     {
         if (!IsPurchasable(book)) return $"{book.Title} is currently unavailable.";
         if (quantity < 1) return "The quantity must be at least 1.";
+        if (quantity > 1000) return "The cart limit is 1000 copies per book.";
         if (quantity > book.Inventory) return $"Only {book.Inventory} copies of {book.Title} are in stock.";
         return "";
     }

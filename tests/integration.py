@@ -12,7 +12,7 @@ def free_port():
     with socket.socket() as s: s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 class Api:
     def __init__(self, base):
-        self.base = base; self.jar = http.cookiejar.CookieJar()
+        self.continuation = None; self.base = base; self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
     def call(self, method, path, data=None, status=200):
         req = urllib.request.Request(self.base + path, data=None if data is None else json.dumps(data).encode(), method=method,
@@ -31,8 +31,11 @@ class Api:
         return dict(requestKey=str(uuid.uuid4()),customerName='Test Reader',customerEmail='checkout@example.com',items=q['items'],
             redeemPoints=points,expectedTotal=q['total'],expectedCustomerId=q['customerId'],newCard=dict(brand='Visa',last4='4242',expMonth=12,expYear=2035,nameOnCard='Test Reader'))
     def chat(self, text, cart=None, history=None, status=200, request_id=None):
-        return self.call('POST','/api/assistant/chat',dict(requestId=request_id or str(uuid.uuid4()),cart=cart or [],messages=(history or [])+[dict(role='user',content=text)]),status)
+        result = self.call('POST','/api/assistant/chat',dict(continuation=self.continuation,requestId=request_id or str(uuid.uuid4()),cart=cart or [],messages=(history or [])+[dict(role='user',content=text)]),status)
+        if status == 200: self.continuation = result.get('continuation')
+        return result
 class MockModel(http.server.BaseHTTPRequestHandler):
+    fixtures = {}
     def log_message(self,*args): pass
     def do_POST(self):
         if self.headers.get('Transfer-Encoding') == 'chunked':
@@ -55,7 +58,15 @@ class MockModel(http.server.BaseHTTPRequestHandler):
         def event(delta,finish=None):
             self.wfile.write(('data: '+json.dumps(dict(choices=[dict(index=0,delta=delta,finish_reason=finish)]))+'\n\n').encode()); self.wfile.flush()
         try:
-            if messages[-1]['role']=='tool':
+            if body.get('tools') and body['tools'][0]['function']['name']=='interpret_request':
+                # Deterministic semantic fixtures, not a claim about real model understanding.
+                kind='cart_add' if ('add' in text or 'second one' in text) and not text.startswith(('how','do not')) else 'question'
+                if 'only missing' in text: kind='resolve'
+                if text=='never mind': kind='cancel'
+                args=dict(kind=kind,subject=text,quantityMode='increment',quantity=12 if '12 copies' in text else 2 if 'add book' in text or 'second one' in text else None,duplicates='missing' if 'skip duplicates' in text or 'only missing' in text else 'ask',constraints={})
+                if text in self.fixtures: args=self.fixtures[text][0]
+                event(dict(tool_calls=[dict(index=0,id='intent',type='function',function=dict(name='interpret_request',arguments=json.dumps(args)))]));event({},'tool_calls')
+            elif messages[-1]['role']=='tool' and messages[-1].get('tool_call_id')!='intent':
                 event(dict(content='Here are the current catalog results.')); event({},'stop')
             else:
                 name,args='search_books',dict(query='',genre='Fantasy',limit=3)
@@ -71,8 +82,9 @@ class MockModel(http.server.BaseHTTPRequestHandler):
                 if 'fraction' in text: name,args='add_to_cart',dict(book_id=1,quantity=1.5)
                 if 'ambiguous' in text: name,args='add_to_cart',dict(title='Harry Potter')
                 if 'forbidden' in text: name,args='place_order',dict(customer_id=1)
-                if 'order' in text and 'forbidden' not in text: name,args='lookup_order',dict(order_id=int(text.split('order ')[-1].split()[0]),email='checkout@example.com',customer_id=1)
+                if 'order' in text and 'forbidden' not in text and text not in self.fixtures: name,args='lookup_order',dict(order_id=int(text.split('order ')[-1].split()[0]),email='checkout@example.com',customer_id=1)
                 if 'deals' in text: name,args='store_information',{}
+                if text in self.fixtures: _,name,args=self.fixtures[text]
                 encoded=json.dumps(args); midpoint=len(encoded)//2
                 event(dict(tool_calls=[dict(index=0,id='tool-1',type='function',function=dict(name=name,arguments=encoded[:midpoint]))]))
                 event(dict(tool_calls=[dict(index=0,function=dict(arguments=encoded[midpoint:]))]))
@@ -198,6 +210,7 @@ def run(browser=False):
             series_add=alice.chat('add Hunger Games collection'); check(len(series_add['actions'])==3 and series_add['notes'],'series collection skips and explains unavailable entries')
             dup=alice.chat('add Hunger Games collection',cart=[dict(bookId=9,quantity=1)]); check(not dup['actions'],'collection asks about existing copies')
             skip=alice.chat('add Hunger Games collection skip duplicates',cart=[dict(bookId=9,quantity=1)]); check(len(skip['actions'])==2,'collection respects explicit duplicate choice')
+            alice.continuation=dup['continuation']
             clarified=alice.chat('only missing entries',cart=[dict(bookId=9,quantity=1)],history=[dict(role='user',content='add Hunger Games collection'),dict(role='assistant',content=dup['reply'])])
             check(len(clarified['actions'])==2,'collection understands a natural duplicate-clarification follow-up')
             forbidden=alice.chat('add forbidden order'); check(not forbidden['actions'],'assistant cannot place orders or perform privileged operations')
@@ -215,6 +228,8 @@ def run(browser=False):
             check(refunded['refund']['total']==second['total'] and len(alice.call('GET','/api/customers/me/rewards')['history'])==8,'prototype refunds reverse earned and redeemed points atomically')
             alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/refund',dict(type='Return',reason='No longer needed'),409)
             ranking=admin.call('GET','/api/orders/best-sellers'); check(all('customerEmail' not in r for r in ranking),'public best sellers expose only aggregated book sales')
+            from semantic_conversations import run as run_semantic
+            run_semantic(alice,guest,MockModel,books,check)
             if browser:
                 from browser_checks import run_browser
                 run_browser(base,check)

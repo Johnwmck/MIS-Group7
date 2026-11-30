@@ -86,8 +86,11 @@ try
         Check(layered["MIS_LLM_KEY"] == "environment-test-key", "real environment takes precedence over dotenv");
     }
     finally { Environment.SetEnvironmentVariable("MIS_LLM_KEY", originalKey); }
-    Check(AssistantTools.DuplicateChoice("only missing entries") == false && AssistantTools.DuplicateChoice("include extra copies") == true && AssistantTools.DuplicateChoice("yes") is null, "duplicate choices come from the customer and ambiguous yes stays unresolved");
-    Check(AssistantTools.HasCartIntent("Can you add two copies?") && !AssistantTools.HasCartIntent("How do I add books?") && !AssistantTools.HasCartIntent("Do not add books"), "assistant actions require affirmative intent");
+    var pendingConversation = new ConversationState { Pending = new SemanticIntent { Kind = "cart_add", Quantity = 2 } };
+    Check(SemanticIntent.Parse(JsonSerializer.Serialize(new { kind="resolve", subject="selected edition", quantityMode="increment", quantity=(int?)null, duplicates="ask", constraints=new {} }), pendingConversation).Quantity == 2, "structured clarification preserves pending quantity");
+    try { SemanticIntent.Parse("{\"kind\":\"resolve\"}", new()); throw new Exception("Unbound resolution accepted"); }
+    catch (JsonException) { Check(true, "resolution requires protected pending state"); }
+
 }
 finally { Directory.Delete(temporary, true); }
 Console.WriteLine($"{passed} core checks passed.");

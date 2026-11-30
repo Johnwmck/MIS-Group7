@@ -214,11 +214,12 @@ async function applyAssistantCartActions(actions, requestId, operation = {}) {
             if (seen.has(action.bookId)) continue; seen.add(action.bookId);
             const book = books.find(b => b.id === action.bookId);
             const item = cart.find(i => i.bookId === action.bookId);
-            const quantity = (item?.quantity || 0) + action.quantity;
-            const error = getCartQuantityError(book, quantity);
+            const additional = action.quantityMode === 'maximum' ? Math.max(0, Math.min(1000, book?.inventory || 0) - (item?.quantity || 0)) : action.quantity;
+            const quantity = (item?.quantity || 0) + additional;
+            const error = additional < 1 ? 'No additional copies are available.' : quantity > 1000 ? 'The cart limit is 1000 copies.' : getCartQuantityError(book, quantity);
             if (error) { results.push('Could not add ' + (book?.title || 'this book') + ': ' + error); continue; }
             if (item) item.quantity = quantity; else cart.push({ bookId: book.id, quantity });
-            results.push('Added ' + action.quantity + ' × ' + book.title + ' to your cart.');
+            results.push('Added ' + additional + ' × ' + book.title + ' to your cart.');
         }
         const updated = { ...(latest.assistantReceipts || {}), [requestId]: results };
         check();

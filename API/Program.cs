@@ -57,6 +57,7 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 builder.Services.AddHttpClient<Team7Books.Api.Services.MisModelClient>(client => client.Timeout = Timeout.InfiniteTimeSpan);
 builder.Services.AddScoped<Team7Books.Api.Services.AssistantTools>();
 builder.Services.AddScoped<Team7Books.Api.Services.AssistantService>();
+builder.Services.AddScoped<Team7Books.Api.Services.ConversationContract>();
 
 var app = builder.Build();
 // Fail startup on corrupt saved data; never silently overwrite it with seeds.

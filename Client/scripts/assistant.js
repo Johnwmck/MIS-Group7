@@ -32,6 +32,7 @@ async function validateAssistantSession() {
 function invalidateAssistant() {
     assistantGeneration++;
     assistantState?.controller?.abort();
+    sessionStorage.removeItem('assistantContinuation');
     sessionStorage.removeItem('assistantHistory');
     sessionStorage.removeItem('assistantPending');
     sessionStorage.setItem('assistantContext', assistantContext());
@@ -54,6 +55,7 @@ async function getAssistantResponse(messages, requestId, signal) {
         signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+            continuation: sessionStorage.getItem('assistantContinuation'),
             requestId, cart: loadCartFromStorage(),
             messages: messages.map(function (turn) {
                 // The model only sees text, so remind it which books (and ids)
@@ -94,7 +96,8 @@ async function getAssistantStatus() {
 
 function loadAssistantHistory() {
     if (sessionStorage.getItem('assistantContext') !== assistantContext()) {
-        sessionStorage.removeItem('assistantHistory'); sessionStorage.removeItem('assistantPending');
+        sessionStorage.removeItem('assistantContinuation');
+    sessionStorage.removeItem('assistantHistory'); sessionStorage.removeItem('assistantPending');
         sessionStorage.setItem('assistantContext', assistantContext());
     }
     try {
@@ -399,6 +402,7 @@ async function sendAssistantMessage(text, retry = false) {
         const turn = { role: 'assistant', content: result.reply, mode: result.mode, books: result.books || [], actions: result.actions || [], notes: result.notes || [] };
         await performAssistantActions(turn, pending.id, operation);
         if (!operation.valid()) return;
+        if (result.continuation) sessionStorage.setItem('assistantContinuation', result.continuation);
         state.history.push(turn); state.history = saveAssistantHistory(state.history);
         sessionStorage.removeItem('assistantPending'); state.status.textContent = '';
     } catch (error) {

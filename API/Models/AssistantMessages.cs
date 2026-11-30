@@ -14,6 +14,7 @@ public class AssistantMessage
 
 public class AssistantChatRequest
 {
+    public string? Continuation { get; set; }
     public Guid RequestId { get; set; }
     public List<CartSelection> Cart { get; set; } = new();
     public List<AssistantMessage> Messages { get; set; } = new();
@@ -44,6 +45,7 @@ public class AssistantAction
     public string Type { get; set; } = string.Empty;      // "addToCart" | "navigate"
     public int? BookId { get; set; }
     public int? Quantity { get; set; }
+    public string? QuantityMode { get; set; }
     public string? Title { get; set; }
     public string? Url { get; set; }
     public string? Label { get; set; }
@@ -54,6 +56,7 @@ public class AssistantReply
     public string Reply { get; set; } = string.Empty;
     // MIS provider response; failures are explicit HTTP errors.
     public string Mode { get; set; } = "mis";
+    public string? Continuation { get; set; }
     public Guid RequestId { get; set; }
     public List<AssistantBookCard> Books { get; set; } = new();
     public List<AssistantAction> Actions { get; set; } = new();

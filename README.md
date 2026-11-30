@@ -88,6 +88,24 @@ Cancel and Retry preserve action duplicate protection. Conversations are tab-sco
 continue across pages, and clear on identity/session changes. Server invalidation
 is checked during requests, on focus, and periodically.
 
+Each turn begins with a structured semantic interpretation: request, question,
+recommendation, clarification, correction, cancellation, or topic change. The model
+interprets language; application code validates the contract, current catalog,
+account ownership, quantities, and permitted operations. A session-bound protected
+continuation (two-hour expiry) carries displayed order, focus, recommendation filters,
+and pending selections/quantities. Clearing chat or changing identity discards it.
+Old assistant messages cannot establish pending authorization.
+
+Product title resolution is separate from recommendation search and tolerates
+punctuation and small spelling differences. Ambiguous editions require clarification.
+Recommendations enforce structured genre, price, author and rejected-book filters.
+Series use catalog reading sequence; publication dates/order are not inferred.
+Additions support multiple tools/books, a common requested quantity, duplicate-series
+choices, and maximum additional stock (rechecked at commit). Final-total edits remain
+in the Cart quantity control. Mixed per-title quantities should be requested in
+separate turns. Model interpretation can still be wrong; inspect proposed books and
+confirmed quantities. No model can guarantee understanding every paraphrase.
+
 A configured key is **not** proof of model access. Live verification requires a
 successful chat with your authorized key. Automated tests use a deterministic
 provider substitute, not the university service.
@@ -222,3 +240,25 @@ checks does not establish live MIS access.
   idempotency, and atomic persistence details.
 
 This is a single-process local coursework application, not a public deployment.
+
+### Optional live language acceptance
+
+With your authorized MIS key configured in a running local API, explicitly opt in:
+
+```sh
+python3 tests/live_mis_acceptance.py --allow-live
+```
+
+This sends varied multi-turn conversations through the API and prints replies,
+catalog cards, and proposed additions for human review. It does not execute browser
+cart writes or place orders. The automated semantic fixtures test contract validation
+and state transitions; they do not demonstrate the real model's language accuracy.
+For end-to-end live review, try these in Help:
+
+- “I am requesting two copies of The Bible.” → “The Holy Bible, King James Version.”
+- “Find fantasy under $15.” → “Something cheaper.” → “Another author.” → “Add the second one.”
+- “Show the Hunger Games collection.” → “Put it in reading order.” → “Add the collection.” → “Only missing books.”
+- “Add two copies of Harry Potter.” → “Never mind.” → “The second one.” (must not revive the cancelled request).
+- “Add as many copies of The Hobbit as I can.” → check actual added count against stock.
+
+Live MIS semantic acceptance is not established by deterministic regression results.
