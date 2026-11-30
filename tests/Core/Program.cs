@@ -88,8 +88,14 @@ try
     finally { Environment.SetEnvironmentVariable("MIS_LLM_KEY", originalKey); }
     var pendingConversation = new ConversationState { Pending = new SemanticIntent { Kind = "cart_add", Quantity = 2 } };
     Check(SemanticIntent.Parse(JsonSerializer.Serialize(new { kind="resolve", subject="selected edition", quantityMode="increment", quantity=(int?)null, duplicates="ask", constraints=new {} }), pendingConversation).Quantity == 2, "structured clarification preserves pending quantity");
-    try { SemanticIntent.Parse("{\"kind\":\"resolve\"}", new()); throw new Exception("Unbound resolution accepted"); }
-    catch (JsonException) { Check(true, "resolution requires protected pending state"); }
+    Check(!SemanticIntent.Parse("{\"kind\":\"resolve\"}", new()).CanAdd, "unbound selection remains informational");
+    Check(SemanticIntent.Parse("{\"kind\":\"cart_add\",\"quantity\":2}", new()).QuantityMode == "increment", "minimal two-copy interpretation defaults to an increment");
+    // Reduced from the live collection response that incorrectly proposed maximum stock.
+    Check(SemanticIntent.Parse("{\"kind\":\"cart_add\",\"quantityMode\":\"maximum\",\"quantity\":1}", new()).QuantityMode == "increment", "live collection intent cannot turn one copy into maximum stock");
+    Check(SemanticIntent.Parse("{\"kind\":\"cart_total\",\"quantity\":2}", new()).QuantityMode == "total", "explicit final total remains distinct from increment");
+    var prior = new ConversationState { RecommendationCount = 3, Constraints = new() { Genre = "Fantasy" } };
+    var cheaper = SemanticIntent.Parse("{\"kind\":\"recommend\",\"constraints\":{\"maxPrice\":10,\"genre\":null}}", prior);
+    Check(cheaper.Count == 3 && cheaper.Constraints.Genre == "Fantasy" && cheaper.Constraints.ExcludeAuthors.Count == 0, "budget patch preserves count and genre without excluding authors");
 
 }
 finally { Directory.Delete(temporary, true); }

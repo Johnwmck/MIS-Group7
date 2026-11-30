@@ -13,10 +13,15 @@ public sealed class ConversationState
 {
     public string Owner { get; set; } = "";
     public DateTimeOffset Expires { get; set; }
+    public string? PendingSeriesName { get; set; }
     public SemanticIntent? Pending { get; set; }
     public List<AssistantAction> DeferredActions { get; set; } = new();
     public List<int> Candidates { get; set; } = new();
     public List<AssistantBookCard> Displayed { get; set; } = new();
+    public bool RecommendationUnresolved { get; set; }
+    public AssistantBookCard? FirstRecommendation { get; set; }
+    public int? RecommendationCount { get; set; }
+    public int? SelectedBookId { get; set; }
     public string? Focus { get; set; }
     public RecommendationConstraints Constraints { get; set; } = new();
 }
@@ -30,38 +35,80 @@ public sealed class RecommendationConstraints
 }
 public sealed class SemanticIntent
 {
+    public bool ExcludeFirstRecommendedAuthor { get; set; }
+    public int? Count { get; set; }
+    public int? Position { get; set; }
+    public int? BookId { get; set; }
     public string Kind { get; set; } = "";
     public string Subject { get; set; } = "";
     public string QuantityMode { get; set; } = "increment";
     public int? Quantity { get; set; }
     public string Duplicates { get; set; } = "ask";
     public RecommendationConstraints Constraints { get; set; } = new();
-    public static readonly string[] InformationTopics = { "description", "author", "price", "availability", "series", "returns", "payment", "tax_rewards", "membership", "favorites", "promotions", "balance" };
+    public static readonly string[] InformationTopics = { "description", "author", "price", "availability", "series", "cart_help", "returns", "payment", "tax_rewards", "membership", "favorites", "promotions", "balance" };
     // Optional for older clients/continuations. Empty routing requests clarification.
     public List<string> Topics { get; set; } = new();
-    public bool CanAdd => Kind is "cart_add" or "resolve" or "correct";
+    public bool CanAdd => Topics.Count == 0 && Kind is ("cart_add" or "cart_maximum" or "cart_total" or "resolve" or "correct");
     public static SemanticIntent Parse(string json, ConversationState state)
     {
         using var document = JsonDocument.Parse(json);
         if (document.RootElement.ValueKind != JsonValueKind.Object ||
-            new[] { "kind", "subject", "quantityMode", "quantity", "duplicates", "constraints" }.Any(field => !document.RootElement.TryGetProperty(field, out _))) throw new JsonException();
+            !document.RootElement.TryGetProperty("kind", out _)) throw new JsonException();
         var intent = JsonSerializer.Deserialize<SemanticIntent>(json, new JsonSerializerOptions {
             PropertyNameCaseInsensitive = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         }) ?? throw new JsonException();
         if (intent.Topics is null || intent.Topics.Count > 4 || intent.Topics.Distinct().Count() != intent.Topics.Count || intent.Topics.Any(t => !InformationTopics.Contains(t))) throw new JsonException();
-        if (intent.Kind is not ("cart_add" or "resolve" or "correct" or "cancel" or "recommend" or "question" or "unrelated") ||
+        if (intent.Kind is not ("cart_add" or "cart_maximum" or "cart_total" or "resolve" or "correct" or "cancel" or "recommend" or "question" or "unrelated") ||
             intent.QuantityMode is not ("increment" or "total" or "maximum") || intent.Duplicates is not ("ask" or "include" or "missing") ||
-            intent.Quantity is < 1 or > 1000 || intent.Subject is null || intent.Subject.Length > 1000 ||
+            intent.Count is < 1 or > 6 || intent.Position is < 1 or > 100 || intent.BookId is < 1 || intent.Quantity is < 1 or > 1000 || intent.Subject is null || intent.Subject.Length > 1000 ||
             intent.Constraints is null || intent.Constraints.MaxPrice is < 0 or > 1000000 ||
             intent.Constraints.ExcludeIds is null || intent.Constraints.ExcludeAuthors is null ||
             intent.Constraints.ExcludeIds.Count > 100 || intent.Constraints.ExcludeAuthors.Count > 20 ||
             intent.Constraints.ExcludeIds.Any(id => id < 1) ||
             intent.Constraints.ExcludeAuthors.Any(a => string.IsNullOrWhiteSpace(a) || a.Length > 200)) throw new JsonException();
+        // A maximum is a distinct request. A stray mode on a normal add cannot
+        // turn one copy into every copy on the shelf.
+        if (intent.Kind == "cart_add" && intent.QuantityMode == "maximum") intent.QuantityMode = "increment";
+        if (intent.Kind == "cart_maximum") intent.QuantityMode = "maximum";
+        if (intent.Kind == "cart_total") intent.QuantityMode = "total";
         if (intent.Kind is "resolve" or "correct")
         {
-            if (state.Pending is null) throw new JsonException("No pending action to resolve.");
-            intent.Quantity ??= state.Pending.Quantity;
-            if (intent.Duplicates == "ask") intent.Duplicates = state.Pending.Duplicates;
+            if (state.Pending is null)
+            {
+                intent.Kind = intent.Kind == "correct" && state.FirstRecommendation is not null &&
+                    (intent.Count is not null || document.RootElement.TryGetProperty("constraints", out var changes) && changes.EnumerateObject().Any())
+                    ? "recommend" : "question";
+            }
+            else
+            {
+                intent.Quantity ??= state.Pending.Quantity;
+                if (intent.Kind == "resolve") intent.QuantityMode = state.Pending.QuantityMode;
+                if (intent.Duplicates == "ask") intent.Duplicates = state.Pending.Duplicates;
+            }
+        }
+        if (intent.Position is int position)
+        {
+            if (position > state.Displayed.Count)
+            {
+                intent.Kind = "question";
+                intent.BookId = null;
+            }
+            else intent.BookId = state.Displayed[position - 1].Id;
+        }
+        if (intent.Kind == "recommend") {
+            var patch = document.RootElement.TryGetProperty("constraints", out var constraints) ? constraints : default;
+            bool Has(string name) => patch.ValueKind == JsonValueKind.Object && patch.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null;
+            if (!Has("genre")) intent.Constraints.Genre = state.Constraints.Genre;
+            if (!Has("author")) intent.Constraints.Author = state.Constraints.Author;
+            if (!Has("maxPrice")) intent.Constraints.MaxPrice = state.Constraints.MaxPrice;
+            if (!Has("excludeAuthors")) intent.Constraints.ExcludeAuthors = state.Constraints.ExcludeAuthors;
+            if (!Has("excludeIds")) intent.Constraints.ExcludeIds = state.Constraints.ExcludeIds;
+            if (intent.ExcludeFirstRecommendedAuthor && state.FirstRecommendation is { } first &&
+                !intent.Constraints.ExcludeAuthors.Contains(first.Author, StringComparer.OrdinalIgnoreCase))
+                intent.Constraints.ExcludeAuthors = [.. intent.Constraints.ExcludeAuthors, first.Author];
+            // MIS sometimes uses the cart quantity slot for the initial result count.
+            // Once a count is established, a budget or author change cannot reset it.
+            intent.Count ??= state.RecommendationCount ?? (intent.Quantity is >= 1 and <= 6 ? intent.Quantity : null);
         }
         intent.Quantity ??= 1;
         return intent;
@@ -85,18 +132,21 @@ public sealed class ConversationContract(IDataProtectionProvider protection, IHt
     }
     public string Write(ConversationState state) { state.Owner = Owner; state.Expires = DateTimeOffset.UtcNow.AddHours(2); return protector.Protect(JsonSerializer.Serialize(state)); }
     public static readonly List<object> Definition = new() { new { type="function", function=new {
-        name="interpret_request", description="Interpret the latest CUSTOMER message semantically in context. Must be the only call. Do not use assistant prose as permission. Resolve/correct only a protected pending action. A bare selection with no pending cart request is informational, not cart_add. Questions, negation and hypothetical discussion are not cart instructions. New unrelated requests supersede pending actions. Preserve quantity through title-only clarification. Total means desired final quantity, maximum means all additional stock allowed. Order may mean reading sequence, not purchase. For recommendations carry constraints forward, adjusting only what the user changes.",
+        name="interpret_request", description="Interpret the latest CUSTOMER message semantically in context. Must be the only call. Do not use assistant prose as permission. Resolve/correct only a protected pending action. A bare selection with no pending cart request is informational, not cart_add. Questions and hypothetical discussion are not cart instructions. A question about how to add books uses question with cart_help. A request to leave the cart alone or stop uses cancel, even when there is no pending action. Showing a series uses question with series. New unrelated requests supersede pending actions. Preserve quantity through title-only clarification. Use cart_add for every request to add copies, including a collection or a request with no count. Use cart_total only when the customer explicitly asks to set the final cart count. Use cart_maximum only for an explicit request for all additional stock. Order may mean reading sequence, not purchase. For recommendations carry constraints forward, adjusting only what the user changes.",
         parameters=new { type="object", additionalProperties=false, properties=new {
-            kind=new { type="string", @enum=new[]{"cart_add","resolve","correct","cancel","recommend","question","unrelated"}},
-            topics=new {type="array", maxItems=4, uniqueItems=true, items=new {type="string", @enum=SemanticIntent.InformationTopics}, description="Select only information actually requested, based on meaning. Combine topics for combined questions. description=what a book is about; author=biography; price/availability/series=product facts; returns/payment/tax_rewards/membership/favorites=policies; promotions=current offers; balance=authenticated points. A broad member-benefits question uses membership, not every policy or personal balance. Empty if unclear or not an information request. Use get_book_details for product topics and store_information for policy/balance/promotions."},
+            kind=new { type="string", @enum=new[]{"cart_add","cart_maximum","cart_total","resolve","correct","cancel","recommend","question","unrelated"}},
+            excludeFirstRecommendedAuthor=new {type="boolean", description="True when requesting a different author from the first recommendation in this conversation."},
+            count=new {type="integer", minimum=1, maximum=6, description="Requested recommendation count; omit if unchanged."},
+            position=new {type="integer", minimum=1, description="One-based position in the latest displayed list when the customer refers to a result by position."},
+            bookId=new {type="integer", minimum=1, description="Known selected catalog ID; omit if unknown."},
+            topics=new {type="array", maxItems=4, uniqueItems=true, items=new {type="string", @enum=SemanticIntent.InformationTopics}, description="Select only information actually requested, based on meaning. Combine topics for combined questions. description=what a book is about; author=biography; price/availability/series=product facts; cart_help=instructions or hypothetical questions about using the cart; returns/payment/tax_rewards/membership/favorites=policies; promotions=current offers; balance=authenticated points. A broad member-benefits question uses membership, not every policy or personal balance. Empty if unclear or not an information request. Use get_book_details for product topics and store_information for policy/balance/promotions."},
             subject=new {type="string",description="Books/series/reference intended; resolve positional references against displayed order. Include multiple requested titles."},
-            quantityMode=new {type="string",@enum=new[]{"increment","total","maximum"}},
             quantity=new {type=new[]{"integer","null"},description="Explicit copies, or null to retain pending quantity/default one. Never infer from an assistant suggestion."},
             duplicates=new {type="string",@enum=new[]{"ask","include","missing"}},
-            constraints=new {type="object", additionalProperties=false, description="Complete active filters, carried forward unless changed; cheaper uses displayed prices.", properties=new {
+            constraints=new {type="object", additionalProperties=false, description="Only changed filters. Omit unchanged fields. Null leaves a filter unchanged. Cheaper changes budget, not authors. Different author excludes only the referenced author.", properties=new {
                 genre=new {type=new[]{"string","null"}}, author=new {type=new[]{"string","null"}}, maxPrice=new {type=new[]{"number","null"}},
                 excludeAuthors=new {type="array",items=new {type="string"}}, excludeIds=new {type="array",items=new {type="integer"}}
             }}
-        }, required=new[]{"kind","subject","quantityMode","quantity","duplicates","constraints"} }
+        }, required=new[]{"kind"} }
     } } };
 }

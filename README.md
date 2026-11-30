@@ -279,3 +279,13 @@ when absent. Combined questions can select multiple fields. Policy answers inclu
 only requested policies; current offers and the signed-in points balance are included
 only when requested. Missing topic routing asks a short clarification rather than
 returning the entire FAQ. Raw model prose remains excluded from factual replies.
+
+For live acceptance, run `python3 tests/mis_critical_chains.py --allow-live`.
+It runs the six critical chains three times with fresh conversation state and
+simulated carts. For synthetic debugging, set `MIS_DIAGNOSTICS=true` before
+starting the local API and redirect console output to an ignored `.log` file.
+The request ID joins server stages with optional browser console messages
+(enabled per tab with `sessionStorage.setItem('assistantDiagnostics', 'true')`).
+Server traces omit free text, account and order details, credentials and
+continuation tokens. Named interpretation selection is enabled by default.
+Set `MIS_NAMED_TOOL_CHOICE=false` for providers that do not accept named selection.

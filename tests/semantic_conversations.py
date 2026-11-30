@@ -27,10 +27,10 @@ def run(api, other, provider, books, check):
     for text,kind in [('Never mind','cancel'),('Tell me about rewards instead','unrelated'),('What if I added two?','question'),('Do not add those','question')]:
         api.chat('Add two copies of Harry Potter');fixture(text,kind=kind)
         result=api.chat(text);check(not result['actions'],'no mutation and pending superseded: '+text)
-        api.chat('The second edition',status=503)
+        check(not api.chat('The second edition')['actions'],'unbound selection cannot revive a cancelled request')
     fixture('Make it two total',quantityMode='total')
     check(not api.chat('Make it two total')['actions'],'desired total directs to explicit cart editing without increment')
-    fixture('As many more as possible',quantityMode='maximum',quantity=None)
+    fixture('As many more as possible',kind='cart_maximum',quantity=None)
     result=api.chat('As many more as possible',cart=[dict(bookId=2,quantity=1)])
     check(result['actions'][0]['quantityMode']=='maximum' and result['actions'][0]['quantity']>0,'maximum quantity prepared using cart and inventory')
     fixture('Put the series in reading order',kind='question',tool='get_series',arguments=dict(name='Hunger Games'))
@@ -42,7 +42,7 @@ def run(api, other, provider, books, check):
     title=next(b['title'] for b in books if b['id']==2)
     fixture('Please add the slightly misspelled title',arguments=dict(title=title.replace('Potter','Poter').replace("'",''),quantity=2))
     check(api.chat('Please add the slightly misspelled title')['actions'][0]['bookId']==2,'product resolution tolerates minor typos and punctuation')
-    fixture('Maximum additional collection copies',quantityMode='maximum',duplicates='include',tool='add_series',arguments=dict(name='Hunger Games'))
+    fixture('Maximum additional collection copies',kind='cart_maximum',duplicates='include',tool='add_series',arguments=dict(name='Hunger Games'))
     series=api.call('GET','/api/books')
     full=[dict(bookId=b['id'],quantity=b['inventory']) for b in series if 'Hunger Games' in (b.get('seriesName') or '') and b['inventory']>0]
     result=api.chat('Maximum additional collection copies',cart=full)
@@ -60,4 +60,44 @@ def run(api, other, provider, books, check):
     fixture('incorrect prose recommendation',kind='recommend',tool='get_book_details',arguments=dict(book_id=2))
     result=api.chat('incorrect prose recommendation')
     check('$999.99' not in result['reply'] and 'I added' not in result['reply'] and not result['actions'] and result['books'],'untrusted model prices and uncommitted success claims cannot reach customer reply')
+    # Reduced from the live series display classified as cart_add with a read-only tool.
+    fixture('Show me the Hunger Games collection.',kind='cart_add',quantity=1,tool='get_series',arguments=dict(name='Hunger Games'))
+    display=api.chat('Show me the Hunger Games collection.')
+    check('reading order' in display['reply'] and not display['actions'], 'live read-only series result cannot create cart intent')
+    fixture('Only the books I do not have.',kind='resolve',quantity=None,tool='add_series',arguments=dict(name='Hunger Games'),duplicates='missing')
+    check(not api.chat('Only the books I do not have.')['actions'],'series display leaves no pending authorization to resolve')
+    api.continuation = None
+    first_prompt = 'Recommend three fantasy books under $15.'
+    fixture(first_prompt, kind='recommend', tool='search_books', quantity=3, constraints=dict(genre='Fantasy', maxPrice=15))
+    first = api.chat(first_prompt)
+    cheap_prompt = 'Something cheaper, under $10.'
+    fixture(cheap_prompt, kind='recommend', tool='search_books', quantity=None, constraints=dict(maxPrice=10))
+    cheap = api.chat(cheap_prompt)
+    check(len(first['books']) == len(cheap['books']) == 3, 'stale-list regression starts with two verified three-book lists')
+    refinement = 'Same genre, but a different author from the first recommendation.'
+    fixture(refinement, kind='recommend', tool='search_books', excludeFirstRecommendedAuthor=True, constraints=dict(author='No matching catalog author'))
+    failed = api.chat(refinement)
+    check(not failed['books'] and not failed['actions'] and 'new list' in failed['reply'], 'failed author refinement explicitly reports no new list')
+    position = 'Add one copy of the second book you showed me.'
+    stale_id = cheap['books'][1]['id']
+    for references in [dict(position=2, bookId=stale_id), dict(bookId=stale_id), {}]:
+        fixture(position, quantity=1, arguments=dict(book_id=stale_id), **references)
+        blocked = api.chat(position)
+        check(not blocked['actions'] and 'name the book' in blocked['reply'], 'failed author refinement blocks stale position and ID-based addition')
+    selected = api.call('GET', '/api/books/2')
+    fixture('Add this named edition', arguments=dict(title=selected['title']), quantity=1)
+    check(api.chat('Add this named edition')['actions'][0]['bookId'] == 2, 'explicit title can resolve after failed refinement')
+    fixture('How much is it?', kind='cart_add', topics=['price'], subject='', arguments=dict(book_id=2))
+    price = api.chat('How much is it?', cart=[dict(bookId=2, quantity=1)])
+    current = api.call('GET', '/api/books/2')
+    check(not price['actions'] and f"${current.get('salePrice') or current['price']:.2f}" in price['reply'] and selected['title'] in price['reply'], 'price route reads selected book’s current price even with conflicting add classification')
+    api.continuation = None
+    fixture('How much is it?', kind='question', topics=['price'], subject='')
+    check(not api.chat('How much is it?', cart=[dict(bookId=2, quantity=1)])['actions'], 'price request without a selected book cannot add')
+    fixture('How would I add the entire Hunger Games collection?', kind='cart_add', topics=['cart_help'], tool='add_series', arguments=dict(name='Hunger Games'))
+    guidance = api.chat('How would I add the entire Hunger Games collection?')
+    check(not guidance['actions'] and 'use Add to Cart' in guidance['reply'] and 'unchanged' in guidance['reply'], 'hypothetical request gives practical cart guidance without mutation')
+    fixture('Thanks. Don’t change my cart.', kind='cancel')
+    cancelled = api.chat('Thanks. Don’t change my cart.')
+    check(not cancelled['actions'] and 'leave your cart' in cancelled['reply'], 'explicit no-change request acknowledges cancellation without cart action')
     provider.fixtures.clear()

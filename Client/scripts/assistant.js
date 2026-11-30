@@ -199,7 +199,18 @@ async function addAssistantBookToCart(bookId, quantity) {
 async function performAssistantActions(turn, requestId, operation) {
     const additions = (turn.actions || []).filter(a => a.type === 'addToCart');
     if (!additions.length) return;
-    const results = await applyAssistantCartActions(additions, requestId, operation);
+    const trace = sessionStorage.getItem('assistantDiagnostics') === 'true';
+    let results;
+    try {
+        results = await applyAssistantCartActions(additions, requestId, operation);
+        if (trace) console.info('MIS cart', requestId, 'validated outcomes', {
+            proposed: additions.length,
+            accepted: results.filter(result => result.startsWith('Added ')).length
+        });
+    } catch (error) {
+        if (trace) console.info('MIS cart', requestId, error.name === 'AbortError' ? 'cancelled' : 'failed');
+        throw error;
+    }
     turn.content = results.join(' ') + (turn.notes?.length ? ' ' + turn.notes.join(' ') : '');
     turn.actions = (turn.actions || []).filter(a => a.type !== 'addToCart');
     turn.actions.push({ type: 'navigate', url: 'cart.html', label: 'Cart' });

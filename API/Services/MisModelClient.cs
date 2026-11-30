@@ -22,7 +22,7 @@ public sealed class MisModelClient(HttpClient http, IConfiguration config)
         ? "MIS configured. Model access is checked on each request." : "MIS_LLM_KEY is missing. Add an authorized key to API/.env or the server environment.");
     private static readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    public async Task<ModelMessage> ChatAsync(List<ModelMessage> messages, List<object> tools, CancellationToken cancellation)
+    public async Task<ModelMessage> ChatAsync(List<ModelMessage> messages, List<object> tools, CancellationToken cancellation, string? selectedTool = null)
     {
         if (!Configured) throw new ModelFailure("missing_key", "The MIS assistant is not configured. Add an authorized MIS_LLM_KEY on the server; browsing and checkout still work.");
         var key = Key!;
@@ -37,6 +37,7 @@ public sealed class MisModelClient(HttpClient http, IConfiguration config)
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         request.Content = JsonContent.Create(new {
             model = Model, messages, tools = tools.Count > 0 ? tools : null,
+            tool_choice = selectedTool is null ? null : new { type = "function", function = new { name = selectedTool } },
             stream = true, temperature = .2,
             max_tokens = Math.Clamp(int.TryParse(config["MIS_LLM_MAX_TOKENS"], out var tokens) ? tokens : 1800, 128, 4096),
             chat_template_kwargs = new { enable_thinking = false }
@@ -46,6 +47,7 @@ public sealed class MisModelClient(HttpClient http, IConfiguration config)
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
                 throw (int)response.StatusCode switch {
+                    400 or 422 when selectedTool is not null => new ModelFailure("tool_choice_rejected", "The assistant could not start this request. Please retry."),
                     401 => new ModelFailure("unauthorized", "MIS rejected the configured credential. Check the server's authorized key.", 503),
                     403 or 404 => new ModelFailure("model_access", "The MIS key may be pending or lack access to this model. Confirm qwen3.8-27b access with the university; regenerating the key is not the recommended fix.", 503),
                     429 => new ModelFailure("busy", "MIS is busy or rate limited. Please retry shortly.", 503),

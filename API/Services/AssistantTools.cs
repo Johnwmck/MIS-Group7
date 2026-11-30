@@ -110,6 +110,8 @@ public sealed class AssistantTools
     private static object Function(string name, string description, object parameters) =>
         new { type = "function", function = new { name, description, parameters } };
 
+    public static string KnownToolName(string name) => name is "store_information" or "get_series" or "add_series" or "search_books" or "list_genres" or "get_book_details" or "lookup_order" or "add_to_cart" or "navigate" ? name : "unsupported";
+
     // --- Dispatch ---
 
     public ToolOutcome Execute(string name, JsonElement arguments)
@@ -148,9 +150,9 @@ public sealed class AssistantTools
         var query = GetString(args, "query");
         var genre = Intent.Constraints.Genre ?? GetString(args, "genre");
         var maxPrice = Intent.Constraints.MaxPrice ?? GetDecimal(args, "max_price");
-        var limit = Math.Clamp(GetInt(args, "limit") ?? 4, 1, 6);
+        var limit = Math.Clamp(Intent.Count ?? GetInt(args, "limit") ?? 4, 1, 6);
 
-        var excluded = GetString(args, "exclude_author");
+        var excluded = Intent.Kind == "recommend" ? null : GetString(args, "exclude_author");
         var ids = args.TryGetProperty("exclude_ids", out var list) && list.ValueKind == JsonValueKind.Array ?
             list.EnumerateArray().Select(v => v.GetInt32()).ToHashSet() : new HashSet<int>();
         ids.UnionWith(Intent.Constraints.ExcludeIds);
@@ -193,7 +195,7 @@ public sealed class AssistantTools
 
     private ToolOutcome BookDetailsTool(JsonElement args)
     {
-        var id = GetInt(args, "book_id");
+        var id = Intent.BookId ?? GetInt(args, "book_id") ?? Conversation.SelectedBookId;
         var book = id is null ? null : FindBook(id.Value);
         if (book is null) return new ToolOutcome { Content = Error("No book with that id is in the catalog.") };
 
@@ -233,7 +235,9 @@ public sealed class AssistantTools
 
     private ToolOutcome AddToCartTool(JsonElement args)
     {
-        var id = GetInt(args, "book_id");
+        var id = Intent.BookId ?? GetInt(args, "book_id");
+        if (Conversation.RecommendationUnresolved && id.HasValue)
+            return new() { Content = Error("The last refinement didn’t produce a new list. Please name the book you want or ask for a new list before choosing by position.") };
         var title = GetString(args, "title");
         var quantity = Intent.Quantity ?? 1;
         var book = id is null ? null : FindBook(id.Value);
@@ -317,14 +321,25 @@ public sealed class AssistantTools
 
     private ToolOutcome SeriesTool(JsonElement args, bool add)
     {
-        var name = GetString(args, "name");
-        if (string.IsNullOrWhiteSpace(name)) return new() { Content = Error("Specify a series name.") };
-        Conversation.Focus = name;
+        var name = add && Intent.Kind == "resolve" && Conversation.Pending is not null
+            ? Conversation.PendingSeriesName ?? GetString(args, "name")
+            : GetString(args, "name");
         List<Book> books;
         lock (store.SyncRoot)
         {
-            var names = store.Books.Where(b => b.SeriesName?.Contains(name, StringComparison.OrdinalIgnoreCase) == true).Select(b => b.SeriesName!).Distinct().ToList();
+            var availableNames = store.Books.Select(b => b.SeriesName).OfType<string>()
+                .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+            var key = NormalizeTitle(name ?? "");
+            var names = availableNames.Where(n => NormalizeTitle(n) == key).ToList();
+            if (names.Count == 0 && key.Length >= 4)
+                names = availableNames.Where(n => NormalizeTitle(n).Contains(key) || key.Contains(NormalizeTitle(n))).ToList();
+            if (names.Count == 0)
+            {
+                var subject = NormalizeTitle(Intent.Subject);
+                names = availableNames.Where(n => NormalizeTitle(n).Length >= 4 && subject.Contains(NormalizeTitle(n))).ToList();
+            }
             if (names.Count != 1) return new() { Content = JsonSerializer.Serialize(new { error = "Clarify the series name.", candidates = names }, JsonOptions) };
+            Conversation.Focus = names[0];
             books = store.Books.Where(b => b.SeriesName == names[0]).OrderBy(b => b.SeriesOrder ?? decimal.MaxValue).ThenBy(b => b.Id).Select(Copy).ToList();
         }
         var cards = books.Select(ToCard).ToList();
@@ -339,6 +354,7 @@ public sealed class AssistantTools
         if (add && duplicates.Count > 0 && include is null)
         {
             AwaitingClarification = true;
+            Conversation.PendingSeriesName = Conversation.Focus;
             return new() { Books = cards, Content = JsonSerializer.Serialize(new { error = "Some of these books are already in your cart. Would you like extra copies, or only the missing entries?", alreadyInCart = duplicates.Select(b => b.Title) }, JsonOptions) };
         }
         var quantity = Intent.Quantity ?? 1;
