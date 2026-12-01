@@ -2,7 +2,7 @@
 Run: python3 tests/integration.py [--browser]
 Optional browser checks require Playwright Chromium or a configured browser.
 """
-import concurrent.futures, copy, hashlib, re, http.cookiejar, http.server, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, uuid
+import contextlib, sqlite3, concurrent.futures, copy, hashlib, re, http.cookiejar, http.server, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CHECKS = []
 def check(condition, label):
@@ -99,9 +99,9 @@ def run(browser=False):
     original = ROOT/'API/App_Data/bookstore-state.json'
     original_hash = hashlib.sha256(original.read_bytes()).hexdigest() if original.exists() else None
     with tempfile.TemporaryDirectory(prefix='team7-integration-') as tmp:
-        tmp=pathlib.Path(tmp); state=tmp/'state.json'; port=free_port(); mock_port=free_port(); base=f'http://127.0.0.1:{port}'
+        tmp=pathlib.Path(tmp); state=tmp/'bookstore.db'; port=free_port(); mock_port=free_port(); base=f'http://127.0.0.1:{port}'
         mock=http.server.ThreadingHTTPServer(('127.0.0.1',mock_port),MockModel); threading.Thread(target=mock.serve_forever,daemon=True).start()
-        env=os.environ.copy(); env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__StatePath=str(state),MIS_LLM_KEY='secret-test-key',
+        env=os.environ.copy(); env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__DatabasePath=str(state),Bookstore__StatePath=str(tmp/'legacy.json'),MIS_LLM_KEY='secret-test-key',
             MIS_LLM_ENDPOINT=f'http://127.0.0.1:{mock_port}/v1',MIS_LLM_MODEL='qwen3.8-27b',MIS_LLM_TIMEOUT_SECONDS='5')
         log=open(tmp/'server.log','w'); server=None
         def start():
@@ -180,13 +180,16 @@ def run(browser=False):
             check(alice.call('POST','/api/orders',redemption)['id']==second['id'] and alice.call('GET','/api/customers/me/rewards')['balance']==balance_after,'redemption retry cannot spend or award points twice')
             alice.call('POST','/api/orders/quote',dict(items=[dict(bookId=2,quantity=1)],redeemPoints=100000),409)
             alice.call('POST','/api/orders/quote',dict(items=[dict(bookId=2,quantity=1)],redeemPoints=50),409)
-            # Failed replacement must not commit any part of a purchase or points.
+            # Fail an actual SQLite transaction after preceding table replacements.
             failure_request=alice.purchase([(1,1)])
-            before=state.read_bytes(); backup=tmp/'backup.json'; state.rename(backup); state.mkdir()
+            with contextlib.closing(sqlite3.connect(state)) as database:
+                database.execute("CREATE TRIGGER RejectOrder BEFORE INSERT ON Orders BEGIN SELECT RAISE(ABORT, 'test failure'); END")
             alice.call('POST','/api/orders',failure_request,503)
-            check(alice.call('GET','/api/books/1')['inventory']==after_stock,'failed save leaves inventory unchanged')
-            state.rmdir(); backup.rename(state)
-            check(state.read_bytes()==before and len(alice.call('GET','/api/customers/me/orders'))==2,'failed save leaves orders and ledger unchanged')
+            check(alice.call('GET','/api/books/1')['inventory']==after_stock,'failed SQLite transaction leaves inventory unchanged')
+            with contextlib.closing(sqlite3.connect(state)) as database:
+                database.execute('DROP TRIGGER RejectOrder')
+                check(database.execute('SELECT count(*) FROM Orders').fetchone()[0]==2 and database.execute('SELECT count(*) FROM RewardEntries').fetchone()[0]==4,'failed SQLite save rolls back orders and ledger')
+            check(len(alice.call('GET','/api/customers/me/orders'))==2,'failed save leaves live orders unchanged')
             recovered=alice.call('POST','/api/orders',failure_request,201)
             guest_req=guest.purchase([(3,1)]); guest_order=guest.call('POST','/api/orders',guest_req,201)
             guest.register('checkout@example.com')
@@ -220,9 +223,10 @@ def run(browser=False):
                 error=alice.chat('provider'+str(code),status=503); check('secret-test-key' not in json.dumps(error),'provider '+str(code)+' produces sanitized failure')
             alice.chat('add book truncated',status=503); check(True,'truncated tool stream cannot return cart actions')
             alice.chat('timeout',status=504); check(True,'provider timeout is explicit and cancels turn')
-            before_state=json.loads(state.read_text()); stop(); start()
+            before_inventory=alice.call('GET','/api/books/1')['inventory']; stop(); start()
             check(len(alice.call('GET','/api/customers/me/orders'))==3 and len(admin.call('GET','/api/rewards')['ledger'])==6,'accounts, cookies, orders and rewards survive API restart')
-            check(alice.call('GET','/api/books/1')['inventory']==before_state['books'][0]['inventory'],'inventory survives restart')
+            check(alice.call('GET','/api/books/1')['inventory']==before_inventory,'inventory survives restart')
+            check(alice.call('POST','/api/orders',request)['id']==order['id'] and alice.call('GET','/api/books/1')['inventory']==before_inventory,'same checkout key after restart returns original receipt without a second sale')
             historical=alice.call('GET','/api/orders/'+str(order['id'])); check(historical['total']==order['total'] and historical['items']==order['items'],'historical order price snapshots remain unchanged')
             refunded=alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/refund',dict(type='Return',reason='No longer needed'))
             check(refunded['refund']['total']==second['total'] and len(alice.call('GET','/api/customers/me/rewards')['history'])==8,'prototype refunds reverse earned and redeemed points atomically')
@@ -241,6 +245,8 @@ def run(browser=False):
             run_semantic(alice,guest,MockModel,books,check)
             from response_selection import run as run_response_selection
             run_response_selection(alice,Api(base),admin,MockModel,check)
+            from sqlite_workflows import run as run_sqlite_workflows
+            run_sqlite_workflows(base,Api,admin,check,state)
             if browser:
                 from browser_checks import run_browser
                 run_browser(base,check)

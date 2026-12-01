@@ -36,42 +36,7 @@ var root = Path.GetFullPath(args.Length > 0 ? args[0] : Directory.GetCurrentDire
 var temporary = Path.Combine(Path.GetTempPath(), "team7-core-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temporary);
 try
 {
-    var statePath = Path.Combine(temporary, "state.json");
-    var seed = Path.Combine(root, "Seed Data", "Team7_SeedBooks.csv");
-    var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> { ["Bookstore:StatePath"] = statePath, ["Bookstore:SeedPath"] = seed }).Build();
-    var env = new TestEnvironment { ContentRootPath = Path.Combine(root, "API") };
-    var legacy = SeedCatalog.Load(seed);
-    var first = legacy.Books[0]; first.Description = "Custom preserved description"; first.Inventory = 42; first.SeriesOrder = .5m;
-    legacy.Orders.Add(new Order { Id = 1, Date = now.AddYears(-1), CustomerName = "Historical Guest", CustomerEmail = "old@example.com",
-        Items = new[] { new OrderItem { BookId = first.Id, Title = "Original paid title", Price = 3.25m, Quantity = 2 } }, Total = 6.50m });
-    legacy.NextOrderId = 2;
-    File.WriteAllText(statePath, JsonSerializer.Serialize(legacy, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
-    using (var store = new BookstoreStore(env, config))
-    {
-        Check(store.Books[0].Description == first.Description && store.Books[0].Inventory == 42 && store.Books[0].Isbn == first.Isbn && store.Books[0].SeriesOrder == .5m, "legacy migration preserves custom catalog metadata and exact ISBN");
-        Check(store.Orders[0].Total == 6.50m && store.Orders[0].Tax is null && store.Orders[0].Items[0].Price == 3.25m && store.Orders[0].PointsEarned == 0, "untaxed historical receipts retain original price and total without retroactive rewards");
-        Check(store.Promotions.Count == 2 && store.Staff.Count == 2, "legacy membership/staff migration");
-        var before = File.ReadAllText(statePath);
-        File.Move(statePath, statePath + ".backup"); Directory.CreateDirectory(statePath);
-        try { lock(store.SyncRoot) { var state = store.CreateSnapshot(); state.Books[0].Inventory = 1; store.Commit(state); } throw new Exception("Save unexpectedly succeeded"); }
-        catch (StatePersistenceException) { Check(store.Books[0].Inventory == 42, "failed atomic replacement leaves live state unchanged"); }
-        Directory.Delete(statePath); File.Move(statePath + ".backup", statePath);
-        Check(File.ReadAllText(statePath) == before, "failed save preserves previous durable file");
-    }
-    using (var restarted = new BookstoreStore(env, config)) Check(restarted.Books[0].Inventory == 42 && restarted.Promotions.Count == 2, "migrated state survives restart without duplicate seed offers");
-    // Exercise the actual local saved snapshot on a copy, without exposing or touching personal state.
-    var local = Path.Combine(root, "API", "App_Data", "bookstore-state.json");
-    if (File.Exists(local))
-    {
-        File.Copy(local, statePath, true);
-        var original = JsonSerializer.Deserialize<BookstoreState>(File.ReadAllText(local), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-        using var migrated = new BookstoreStore(env, config);
-        Check(migrated.Books.Select(b => (b.Id,b.Isbn,b.SeriesOrder,b.Inventory)).SequenceEqual(original.Books.Select(b => (b.Id,b.Isbn,b.SeriesOrder,b.Inventory))) &&
-            JsonSerializer.Serialize(migrated.Orders) == JsonSerializer.Serialize(original.Orders), "copy of existing local snapshot retains catalog identities, stock, series and order history");
-    }
-    File.WriteAllText(statePath, "{broken");
-    try { using var broken = new BookstoreStore(env, config); throw new Exception("Corruption was accepted"); }
-    catch (JsonException) { Check(File.ReadAllText(statePath) == "{broken", "corruption stops startup without replacing data"); }
+    SqliteChecks.Run(root, temporary, Check);
     var dotenv = Path.Combine(temporary, ".env"); File.WriteAllText(dotenv, "MIS_LLM_KeY='placeholder'\nMIS_LLM_MODEL=test\n");
     Check(LocalEnvironment.Read(temporary)["MIS_LLM_KEY"] == "placeholder", "handout key spelling and quoted dotenv values supported");
     LocalKeySetup.SaveKey(temporary, "test-key-for-local-checks");

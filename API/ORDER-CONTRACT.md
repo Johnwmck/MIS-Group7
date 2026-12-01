@@ -43,7 +43,7 @@ from zero. Earnings are the floor of the discounted, after-redemption subtotal.
 
 The order, item snapshots, optional saved card, inventory/revisions, next ID, and unique
 reward ledger entries commit together. A failed save returns 503 and changes neither
-the file nor live state. Completed orders retain original prices, promotion names,
+the SQLite database nor live state. Completed orders retain original prices, promotion names,
 list prices, savings, points, subtotal, tax, and total regardless of later catalog edits.
 Pre-membership/pre-tax historical orders retain their original totals and earn no
 retroactive points. Whole-order prototype refunds atomically restock inventory, reverse

@@ -160,18 +160,41 @@ purchase recovery data.
 
 ## Saved data, backup, and reset
 
-The first run imports the checked-in CSV into **`API/App_Data/bookstore-state.json`**.
-Later starts load this file, retaining customers, staff, catalog edits, orders,
-promotions, and rewards. JSON writes are atomic; one API process can own a state file.
-The CSV is seed data, not a live inventory file. Existing supported snapshots migrate
-without changing exact ISBN strings or historical order amounts.
+Runtime data lives in the relational SQLite database **`API/App_Data/bookstore.db`**.
+The normal startup command creates it automatically; the .NET package includes the
+SQLite engine. No database server, account, Python, Node, or GUI is needed to run.
+The CSV remains seed data, not a live inventory file.
 
-**Backup:** stop the API with Ctrl+C, then copy `API/App_Data/bookstore-state.json`
-to a safe location outside the repository. Keep backups private: they contain
-customer information and password hashes. To restore, stop the API, retain a copy
-of the current file, replace it with the backup, and restart. Browser carts and
-pending requests are separate and are not part of this backup. Sign in again if a
-restored session is rejected. There is no automatic backup service.
+Startup loads an initialized database and applies supported ordered schema migrations.
+It never reseeds a valid empty database. When no initialized database exists, startup
+imports `API/App_Data/bookstore-state.json` if present, using the existing version 1/2
+validation and catalog metadata upgrades. It verifies all migrated values before
+committing. The original JSON stays unchanged as a recovery source and is never
+written again. Later JSON edits are ignored. Without either source, startup imports
+the 573-book catalog and creates initial staff/offers under the existing environment
+rules. Corrupt JSON/databases, unknown schemas, and missing initialization markers
+stop startup without replacement. An interrupted first transaction rolls back and
+can retry from the unchanged source.
+
+Each mutation commits inventory, receipts, accounts, cards, offers, rewards and ID
+counters together before publishing the in-memory snapshot. One API process owns a
+database. Inspect SQL read-only while running; stop the API before external edits.
+
+**Backup:** stop the API with Ctrl+C and wait for the process to exit. Copy
+`API/App_Data/bookstore.db` to a safe location outside the repository. The application
+uses SQLite's rollback journal with full synchronous commits; after a clean shutdown,
+this single-file copy is a complete backup (covered by restore tests). Never copy
+only the database during active writes. If shutdown was interrupted and a `-journal`
+file remains, restart successfully and stop cleanly before copying. For a database
+previously opened in WAL mode by another tool, keep its `-wal` file with the database
+until SQLite has checkpointed it and the files are cleanly closed.
+
+To restore, stop the API, preserve the current database and any journal/WAL companions
+in a separate backup directory, then put the backup at the configured database path
+with no unrelated sidecar files beside it. Restart. Keep backups private: they contain
+customer details and password hashes. Browser carts and pending requests are separate
+and are not included. Sign in again if a restored session is rejected. There is no
+automatic backup service.
 
 **Admin → Reset Demo Data is destructive:** it restores the seed catalog and default
 offers and removes customers, their favorites, orders, rewards, and associated
@@ -180,22 +203,33 @@ checkout, guest favorites, conversation history, and purchase recovery markers.
 Other tabs/browsers must refresh and review their own local selections.
 Back up first; never reset as a workaround for an uncertain purchase or corrupt file.
 
-Optional `Bookstore__StatePath` and `Bookstore__SeedPath` select alternative files;
-use absolute paths to avoid working-directory ambiguity. Runtime data, local
-credentials, and build/test artifacts are ignored and must not accompany a download.
+Optional environment variables (or the equivalent `Bookstore:` configuration keys):
+
+| Variable | Purpose |
+| --- | --- |
+| `Bookstore__DatabasePath` | SQLite file; default `API/App_Data/bookstore.db`. |
+| `Bookstore__StatePath` | Legacy JSON import source; default `API/App_Data/bookstore-state.json`. If set without DatabasePath, the database is the same path with a `.db` extension, preserving isolation for older launch scripts. |
+| `Bookstore__SeedPath` | Alternative seed CSV; normally the copy supplied by the build. |
+
+Use absolute paths to avoid working-directory ambiguity. For an isolated store, set
+both DatabasePath and StatePath to files in a temporary directory so the normal legacy
+source is not imported or locked. Runtime databases, credentials, and test artifacts
+are ignored and must not accompany a source download. See [SQLite schema and SQL
+examples](API/DATABASE.md) for optional read-only inspection in a SQLite tool.
 
 ## Troubleshooting
 
 | Symptom | Action |
 | --- | --- |
 | SDK/target framework error | Install the .NET 10 SDK and check `dotnet --list-sdks`. |
-| Port 5187 or state lock already in use | Stop the existing API terminal, then restart. Do not delete an active lock or state file. |
+| Port 5187 or database/legacy lock already in use | Stop the existing API terminal, then restart. Do not delete an active lock or data file. |
 | Startup waits for a key | Enter it privately, configure `.env`, or use the no-assistant command above. |
 | Key edit has no effect | Restart; check whether an environment variable overrides `.env`. |
 | MIS 401 | Check that the configured credential is valid. |
 | MIS 403/404 | Confirm university activation, endpoint, and access to the configured model. |
 | Rate limit, timeout, unavailable provider | Retry later; Cancel remains available. Check network access. |
-| Corrupt saved JSON prevents startup | Preserve the file and restore a known-good backup; do not delete it to force seeding. |
+| Corrupt JSON/SQLite, unsupported schema, or incomplete initialization | Preserve the source/database and restore a known-good backup. Do not delete it to force seeding or edit schema-version markers. |
+| Database is locked or a save returns 503 | Close external write transactions and retry the same checkout request. Inspect read-only; the API must be the only writer. |
 | Cart/storage limitation | Allow browser storage and use a browser supporting Web Locks on localhost. Preserve uncertain purchase data. |
 | Missing styles or component behavior | Check access to jsDelivr/Google Fonts; covers have a local fallback. |
 
@@ -209,6 +243,8 @@ Python tests, which launch the compiled API:
 dotnet build API/Team7Books.Api.csproj
 dotnet run --project tests/Core/Team7Books.Checks.csproj
 python3 tests/integration.py
+python3 tests/sqlite_startup.py
+python3 tests/live_acceptance_checks.py
 python3 tests/key_prompt.py
 ```
 
@@ -226,13 +262,24 @@ On Windows, use a temporary virtual environment and its `Scripts/python.exe` and
 `PLAYWRIGHT_CHANNEL=chrome` or `PLAYWRIGHT_EXECUTABLE_PATH` to an installed browser.
 Tests cover pricing, persistence, ownership, refunds, simulated-provider transport,
 checkout recovery, browser flows, cart races, cancellation, and storage failures.
-They use isolated state and verify that existing store JSON is unchanged. Screenshots
+They use isolated SQLite databases and verify that existing store JSON is unchanged.
+Core checks cover full legacy import fidelity, real SQLite rollback failures, schema
+rejection, interrupted initialization, empty stores, locking, and backup/restore.
+HTTP checks also cover concurrent last-copy purchases, retries after restart, and
+historical receipts/refunds after catalog deletion. Screenshots
 go to ignored `.test-artifacts/`. Test output gives current counts; passing simulated
 checks does not establish live MIS access.
 
+`tests/sqlite_startup.py` builds and runs a source-only copy with no credentials or
+runtime data. Use `python3 tests/sqlite_startup.py --live` for a small opt-in real MIS
+check against a separate temporary store. `--live-browser` additionally uses
+Playwright to verify a real conversational cart addition and price follow-up. These
+live flags use the API's normal private key configuration; they do not copy `.env`,
+print credentials, or change the normal store. Live calls require provider access.
+
 ## Source layout
 
-- `API/`: ASP.NET Core controllers, services, JSON models, and safe configuration example.
+- `API/`: ASP.NET Core controllers, services, models, SQLite persistence, and safe configuration example.
 - `Client/`: same-origin HTML, CSS, and browser JavaScript.
 - `Seed Data/`: source catalog CSV; `API/SeedData/`: catalog metadata baseline.
 - `tests/`: core, integration, terminal, browser, and concurrency regression checks.
