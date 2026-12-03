@@ -4,6 +4,7 @@ Optional browser checks require Playwright Chromium or a configured browser.
 """
 import contextlib, sqlite3, concurrent.futures, copy, hashlib, re, http.cookiejar, http.server, json, os, pathlib, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+API_DLL = pathlib.Path(os.environ.get('BOOKSTORE_TEST_API_DLL', ROOT/'API/bin/Debug/net10.0/Team7Books.Api.dll'))
 CHECKS = []
 def check(condition, label):
     if not condition: raise AssertionError(label)
@@ -37,6 +38,8 @@ class Api:
         return result
 class MockModel(http.server.BaseHTTPRequestHandler):
     fixtures = {}
+    phases = []
+    order_clarifications = []
     def log_message(self,*args): pass
     def do_POST(self):
         if self.headers.get('Transfer-Encoding') == 'chunked':
@@ -51,6 +54,7 @@ class MockModel(http.server.BaseHTTPRequestHandler):
         assert body['stream'] is True and body['chat_template_kwargs']['enable_thinking'] is False
         assert self.path == '/v1/chat/completions' and body['model'] == 'qwen3.8-27b'
         messages = body['messages']; text = next(m['content'] for m in reversed(messages) if m['role']=='user').lower()
+        self.phases.append((text, 'interpret' if body.get('tools') and body['tools'][0]['function']['name']=='interpret_request' else 'tools'))
         for status in [401,403,404,429,503]:
             if 'provider'+str(status) in text:
                 self.send_response(status); self.end_headers(); self.wfile.write(b'{"error":"provider detail must not leak: secret-test-key"}'); return
@@ -60,6 +64,8 @@ class MockModel(http.server.BaseHTTPRequestHandler):
             self.wfile.write(('data: '+json.dumps(dict(choices=[dict(index=0,delta=delta,finish_reason=finish)]))+'\n\n').encode()); self.wfile.flush()
         try:
             if body.get('tools') and body['tools'][0]['function']['name']=='interpret_request':
+                context=json.loads(messages[0]['content'].split('Context: ',1)[1])
+                self.order_clarifications.append(context['conversation'].get('AwaitingOrderNumber',False))
                 # Deterministic semantic fixtures, not a claim about real model understanding.
                 kind='cart_add' if ('add' in text or 'second one' in text) and not text.startswith(('how','do not')) else 'question'
                 if 'only missing' in text: kind='resolve'
@@ -111,7 +117,7 @@ def run(browser=False):
         log=open(tmp/'server.log','w'); server=None
         def start():
             nonlocal server
-            server=subprocess.Popen(['dotnet',str(ROOT/'API/bin/Debug/net10.0/Team7Books.Api.dll'),'--urls',base],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
+            server=subprocess.Popen(['dotnet',str(API_DLL),'--urls',base],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
             for _ in range(150):
                 if server.poll() is not None: raise RuntimeError('API exited; '+(tmp/'server.log').read_text()[-4000:])
                 try:

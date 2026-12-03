@@ -66,7 +66,7 @@ function getBookPrice(book) {
 function formatBookPriceHtml(book) {
     const member = book.memberPrice != null && !book.memberEligible
         ? `<small class="member-price-note d-block">Member price ${currencyFormatter.format(book.memberPrice)} · sign in</small>` : '';
-    const applied = book.memberOfferApplied ? '<small class="member-price-note d-block">Member offer applied</small>' : '';
+    const applied = book.memberOfferApplied ? '<small class="member-price-note d-block">Member benefit applied</small>' : '';
     const price = isBookOnSale(book)
         ? `<span class="sale-price">${currencyFormatter.format(book.salePrice)}</span> <s class="regular-price">${currencyFormatter.format(book.price)}</s>`
         : currencyFormatter.format(book.price);
@@ -78,7 +78,7 @@ function formatBookPriceHtml(book) {
 function formatSaleBadgeHtml(book) {
     if (!isBookOnSale(book)) return '';
     const percentOff = Math.round((1 - book.salePrice / book.price) * 100);
-    return ` <span class="badge promo-badge ms-1 ${book.memberOfferApplied ? 'member-badge' : ''}">${book.memberOfferApplied ? 'Member · ' : 'Sale · '}${percentOff}% off</span>`;
+    return ` <span class="badge ${book.memberOfferApplied ? 'member-badge' : 'promo-badge'} ms-1">${book.memberOfferApplied ? 'Member benefit · ' : 'Sale · '}${percentOff}% off</span>`;
 }
 
 // --- Stock display rules ---

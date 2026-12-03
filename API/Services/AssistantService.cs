@@ -54,6 +54,27 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
                 throw new ModelFailure("interpretation_call_missing", "I couldn’t interpret that request reliably. Please rephrase it. Your cart has not changed.");
             }
             tools.Intent = SemanticIntent.Parse(interpretation.ToolCalls[0].Function.Arguments, conversation);
+            // Order results have their own read-only route. No second model/tool
+            // selection can replace this with payment policy, cards or a mutation.
+            if (tools.Intent.Kind == "order_lookup")
+            {
+                conversation.ClearPendingCart();
+                conversation.CartInstructionsJustShown = false;
+                // A provider-supplied ID must actually occur as a whole number
+                // in this customer message; protected history is not a guess.
+                var orderId = tools.Intent.OrderId;
+                if (orderId.HasValue && !System.Text.RegularExpressions.Regex.Matches(request.Messages[^1].Content,
+                    @"(?<![\p{L}\p{N}@.+-])[0-9]+(?![\p{L}\p{N}@]|\.[0-9])")
+                    .Any(m => int.TryParse(m.Value, out var number) && number == orderId.Value)) orderId = null;
+                var outcome = tools.Execute("lookup_order", JsonSerializer.SerializeToElement(new { order_id = orderId }));
+                conversation.AwaitingOrderNumber = outcome.NeedsOrderNumber;
+                reply.Reply = GroundedAssistantReply.Render(tools.Intent, [], [("lookup_order", outcome)]);
+                reply.Actions.AddRange(outcome.Actions.Where(a => a.Type == "navigate"));
+                reply.Continuation = contract.Write(conversation);
+                Trace("order_lookup", new { awaitingNumber = conversation.AwaitingOrderNumber });
+                return reply;
+            }
+            conversation.AwaitingOrderNumber = false;
             Trace("accepted", new { tools.Intent.Kind, tools.Intent.QuantityMode, tools.Intent.Quantity, tools.Intent.Count, tools.Intent.BookId, tools.Intent.Position, tools.Intent.Duplicates, tools.Intent.Topics, tools.Intent.Constraints.MaxPrice });
             messages.Add(interpretation);
             messages.Add(new() { Role = "tool", ToolCallId = interpretation.ToolCalls[0].Id, Content = JsonSerializer.Serialize(tools.Intent) });

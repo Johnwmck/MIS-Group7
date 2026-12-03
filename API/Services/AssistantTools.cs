@@ -7,6 +7,7 @@ namespace Team7Books.Api.Services;
 // actions that are carried through to the final reply.
 public sealed class ToolOutcome
 {
+    public bool NeedsOrderNumber { get; init; }
     public string Content { get; init; } = string.Empty;
     public List<AssistantBookCard> Books { get; init; } = new();
     public AssistantAction? Action { get; init; }
@@ -76,8 +77,7 @@ public sealed class AssistantTools
                 type = "object",
                 properties = new
                 {
-                    order_id = new { type = "integer", description = "The order number." },
-                    email = new { type = "string", description = "The email address used when the order was placed." }
+                    order_id = new { type = "integer", minimum = 1, maximum = int.MaxValue, description = "The explicit existing order number. Ask which order number when absent. Email is not required or used for access." }
                 },
                 required = new[] { "order_id" }
             }),
@@ -227,11 +227,15 @@ public sealed class AssistantTools
         {
             var customer = CustomerSession.Find(User, store.Customers);
             if (customer is null) return new() { Content = Error("Sign in to read your own order history. Guest orders cannot be looked up by email.") };
+            if (id is null or < 1) return new() { NeedsOrderNumber = true, Content = Error("Which order number would you like me to check? You can find it in My Account.") };
             order = store.Orders.Find(o => o.Id == id && o.CustomerId == customer.Id);
         }
         if (order is null) return new() { Content = Error("Order not found in your account.") };
 
-        return new ToolOutcome { Content = JsonSerializer.Serialize(DescribeOrder(order), JsonOptions) };
+        return new ToolOutcome {
+            Content = JsonSerializer.Serialize(DescribeOrder(order), JsonOptions),
+            Actions = [new AssistantAction { Type = "navigate", Url = "account.html", Label = "My Account" }]
+        };
     }
 
     private ToolOutcome AddToCartTool(JsonElement args)
@@ -454,7 +458,7 @@ public sealed class AssistantTools
     public static object DescribeOrder(Order order) => new
     {
         orderNumber = order.Id,
-        placed = order.Date.ToString("MMMM d, yyyy"),
+        placed = order.Date.ToString("MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture),
         // No fabricated fulfillment state.
         status = DescribeOrderStatus(order),
         customerName = order.CustomerName,
@@ -469,7 +473,7 @@ public sealed class AssistantTools
         if (order.Refund is { } refund)
         {
             var done = refund.Type == OrderRefundPolicy.Return ? "Returned" : "Cancelled";
-            return $"{done} on {refund.Date:MMMM d, yyyy}; {refund.Total:C} recorded as a demo refund";
+            return $"{done} on {refund.Date.ToString("MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture)}; ${refund.Total.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} recorded as a demo refund.";
         }
         return "Completed demo purchase; no shipping or payment processing.";
     }

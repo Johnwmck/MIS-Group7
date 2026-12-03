@@ -128,11 +128,18 @@
             </p>
         </section>
 
-        <section class="membership-benefits mb-4" aria-labelledby="memberBenefitsTitle">
+        <section class="membership-benefits mb-4 d-none" data-guest-only aria-labelledby="memberBenefitsTitle">
             <h2 id="memberBenefitsTitle">Make your next chapter more rewarding</h2>
             <p>Free membership brings current member offers, favorites across devices, and your own order history. Earn 1 point per whole dollar of eligible merchandise; redeem 100 points for $5 before tax.</p>
             <a class="btn btn-primary" href="signup.html">Join free</a> <a class="btn btn-outline-primary" href="account.html">My account &amp; rewards</a>
-            <div id="currentOfferList" class="mt-3" aria-live="polite"></div>
+        </section>
+        <section id="memberBenefitSummary" class="mb-4 d-none" aria-labelledby="memberBenefitHeading">
+            <h2 id="memberBenefitHeading" class="h3">Member benefits</h2>
+            <div id="memberBenefitList" aria-live="polite"></div>
+        </section>
+        <section id="currentOfferSummary" class="mb-4 d-none" aria-labelledby="currentOfferHeading">
+            <h2 id="currentOfferHeading" class="h3">Current promotions</h2>
+            <div id="currentOfferList" aria-live="polite"></div>
         </section>
         <!-- Shown by home.js only while at least one book is on sale. -->
         <section class="mb-4 d-none" id="promoPicksSection" aria-labelledby="promoPicksHeading">

@@ -10,6 +10,15 @@ public static class GroundedAssistantReply
     public static string Render(SemanticIntent intent, List<AssistantBookCard> books,
         List<(string Name, ToolOutcome Outcome)> facts)
     {
+        // An ownership-checked order result outranks unrelated cards/policy facts,
+        // including results from the older model-selected lookup path.
+        foreach (var fact in facts.Where(f => f.Name == "lookup_order"))
+        {
+            using var document = JsonDocument.Parse(fact.Outcome.Content);
+            var data = document.RootElement;
+            if (data.TryGetProperty("error", out var error)) return error.GetString() ?? "Order not found in your account.";
+            return $"Order #{data.GetProperty("orderNumber")}\nRecorded date: {data.GetProperty("placed")}\nTotal: ${data.GetProperty("total").GetDecimal().ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}\nStatus: {data.GetProperty("status")}\nOpen My Account for the saved receipt.";
+        }
         var selected = new List<string>();
         foreach (var fact in facts.Where(f => f.Name is "get_book_details" or "store_information"))
         {
@@ -47,7 +56,6 @@ public static class GroundedAssistantReply
             using var document = JsonDocument.Parse(fact.Outcome.Content);
             var data = document.RootElement;
             if (data.TryGetProperty("error", out var error)) return error.GetString() ?? "Please clarify your request.";
-            if (fact.Name == "lookup_order") return $"Order #{data.GetProperty("orderNumber")} was placed {data.GetProperty("placed")} for ${data.GetProperty("total").GetDecimal():0.00}. {data.GetProperty("status")} Open My Account for the saved receipt.";
             if (fact.Name == "list_genres") return "Available genres: " + string.Join(", ", data.GetProperty("genres").EnumerateArray().Select(g => g.GetProperty("genre").GetString())) + ". Which interests you?";
             if (fact.Name == "navigate") return "Use the button below to open " + data.GetProperty("page").GetString() + ".";
         }

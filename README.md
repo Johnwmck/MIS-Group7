@@ -285,6 +285,7 @@ Python tests, which launch the compiled API:
 dotnet build API/Team7Books.Api.csproj
 dotnet run --project tests/Core/Team7Books.Checks.csproj
 python3 tests/integration.py
+python3 tests/order_status_checks.py
 python3 tests/sqlite_startup.py
 python3 tests/live_acceptance_checks.py
 python3 tests/key_prompt.py
@@ -318,6 +319,16 @@ check against a separate temporary store. `--live-browser` additionally uses
 Playwright to verify a real conversational cart addition and price follow-up. These
 live flags use the API's normal private key configuration; they do not copy `.env`,
 print credentials, or change the normal store. Live calls require provider access.
+
+Order-status questions use the authenticated customer's saved orders. Without an
+order number the assistant asks for one; supplying an email never grants access.
+Replies show the recorded date, total and completed/returned/cancelled demo status,
+with a My Account button. They do not imply shipment tracking or process purchases.
+`python3 tests/order_status_checks.py --live-browser` verifies the reported two-turn
+lookup and related cases in the visible browser using normal private MIS configuration
+and temporary synthetic accounts/orders. It requires Playwright. For an isolated
+build, set `BOOKSTORE_TEST_API_DLL` to that build's absolute API DLL path; both the
+focused check and `tests/integration.py` support this override.
 
 ## Source layout
 

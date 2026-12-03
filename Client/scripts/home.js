@@ -91,7 +91,7 @@ function renderBestSellers(recommendations) {
 
 function renderPromotion() {
     const saleBooks = bookList.filter(function (book) {
-        return book.status === 'Active' && isBookOnSale(book);
+        return book.status === 'Active' && isBookOnSale(book) && !book.memberOfferApplied;
     });
     const promotionActive = saleBooks.length > 0;
 
@@ -265,6 +265,7 @@ async function refreshHomePage() {
 
     try {
         bookList = await loadBooksFromApi();
+        await refreshHomeOffers();
         const reconciliation = await reconcileCart(bookList);
         if (reconciliation.messages.length > 0) {
             showCartToast(reconciliation.messages.join(' '), 'warning');
@@ -312,12 +313,28 @@ window.addEventListener('pageshow', async function () {
     updateCartCount();
 });
 
-fetch('/api/promotions').then(r => { if (!r.ok) throw new Error(); return r.json(); }).then(data => {
-    const host = document.getElementById('currentOfferList');
-    data.promotions.forEach(p => {
-        const text = document.createElement('p');
-        text.textContent = p.name + ': ' + p.percentOff + '% off ' + p.bookIds.length + ' selected books' +
-            (p.membersOnly ? ' for members' : ' for everyone') + ', until ' + new Date(p.endsAt).toLocaleString() + '.';
-        host.append(text);
-    });
-}).catch(() => { document.getElementById('currentOfferList').textContent = 'Current offers could not be loaded. Refresh to retry.'; });
+async function refreshHomeOffers() {
+    const offers = document.getElementById('currentOfferList');
+    const benefits = document.getElementById('memberBenefitList');
+    offers.replaceChildren();
+    benefits.replaceChildren();
+    document.getElementById('currentOfferSummary').classList.add('d-none');
+    document.getElementById('memberBenefitSummary').classList.add('d-none');
+    try {
+        const response = await fetch('/api/promotions', { cache: 'no-store' });
+        if (!response.ok) throw new Error('Offers unavailable');
+        const data = await response.json();
+        data.promotions.forEach(p => {
+            const text = document.createElement('p');
+            text.textContent = p.name + ': ' + p.percentOff + '% off ' + p.bookIds.length + ' selected books' +
+                (p.membersOnly ? (data.member ? ' as a member benefit' : ' with free membership') : ' for everyone') +
+                ', until ' + new Date(p.endsAt).toLocaleString() + '.';
+            (p.membersOnly ? benefits : offers).append(text);
+        });
+        document.getElementById('currentOfferSummary').classList.toggle('d-none', !offers.childElementCount);
+        document.getElementById('memberBenefitSummary').classList.toggle('d-none', !benefits.childElementCount);
+    } catch (_) {
+        offers.textContent = 'Current offers could not be loaded. Refresh to retry.';
+        document.getElementById('currentOfferSummary').classList.remove('d-none');
+    }
+}

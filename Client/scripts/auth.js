@@ -28,6 +28,7 @@ async function refreshAccountNavigation() {
         link.dataset.accountLink = 'true'; link.textContent = text; link.href = href;
     });
     document.querySelectorAll('[data-customer-only]').forEach(element => element.classList.toggle('d-none', !member));
+    document.querySelectorAll('[data-guest-only]').forEach(element => element.classList.toggle('d-none', member));
 }
 window.addEventListener('pageshow', refreshAccountNavigation);
 window.addEventListener('storage', event => { if (event.key === 'accountChanged') { sessionStorage.removeItem('assistantHistory'); sessionStorage.removeItem('assistantPending'); window.dispatchEvent(new Event('accountidentitychanged')); location.reload(); } });
