@@ -257,8 +257,9 @@ def run(browser=False):
             paid=expired.call('POST','/api/orders',expired.purchase([(3,1)]),201)
             stock=admin.call('GET','/api/books/3')['inventory']
             stop()
-            with sqlite3.connect(state) as connection:
-                connection.execute('UPDATE Orders SET Date=? WHERE Id=?',('2020-01-01T00:00:00.0000000+00:00',paid['id']))
+            with contextlib.closing(sqlite3.connect(state)) as connection:
+                with connection:
+                    connection.execute('UPDATE Orders SET Date=? WHERE Id=?',('2020-01-01T00:00:00.0000000+00:00',paid['id']))
             start()
             response=expired.call('POST',f"/api/customers/me/orders/{paid['id']}/refund",dict(type='Return',reason='No longer needed'),409)
             check('30-day return window' in response['error'] and admin.call('GET','/api/books/3')['inventory']==stock,

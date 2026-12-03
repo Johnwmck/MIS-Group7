@@ -171,39 +171,49 @@ such as “any genre, keep the same budget.”
 ## Saved data, backup, and reset
 
 Runtime data lives in the relational SQLite database **`API/App_Data/bookstore.db`**.
-The normal startup command creates it on a clean installation. The .NET package
+The normal startup command creates and seeds it automatically when missing or pristine,
+including on existing team checkouts with old JSON demo data. The .NET package
 includes the SQLite engine. No database server, account, Python, Node, or GUI is needed to run.
 The CSV remains seed data, not a live inventory file.
 
 Startup loads SQLite and applies supported ordered schema migrations, including when
-the initialized database is empty. A clean download with neither a database nor
-recognized legacy state seeds the 573-book catalog and initial staff/offers.
-Legacy JSON is never loaded by normal startup. If SQLite is uninitialized and
-`bookstore-state.json` or a JSON file in `legacy/` is present beside the target
-database, startup stops with recovery instructions. Corrupt or unsupported
-SQLite never triggers import or seeding.
+the initialized database is empty. Missing or pristine SQLite always seeds the
+573-book catalog and normal initial staff/offers. **Upgrading can discard old JSON
+demo accounts, orders, inventory edits and rewards from the active store.** Once
+SQLite is initialized, its data persists normally across restarts; startup never
+resets it merely because JSON is present. Corrupt or unsupported SQLite still stops
+with recovery instructions and is never automatically deleted or replaced.
 
-### Explicit migration from legacy JSON
+Legacy JSON is never loaded by normal startup. After SQLite successfully initializes
+or loads, `bookstore-state.json` beside the selected database is moved to the ignored
+`legacy/` subdirectory (`API/App_Data/legacy/` by default). Existing archives are never
+overwritten; collisions receive unique filenames. Locked files or archive permission
+failures produce a concise warning and leave the JSON untouched while SQLite continues
+normally. Archived JSON, malformed JSON, and deprecated JSON settings never block
+normal startup. No migration flag, file move or manual database command is needed.
 
-Stop the API first. Preserve the JSON and any SQLite backup. With the legacy JSON
-still at its old location, run from the repository root:
+### Optional explicit migration from legacy JSON
+
+This optional recovery capability is separate from normal startup and is unnecessary
+for team setup. It is only for deliberately restoring a legacy snapshot into a
+separate missing/pristine database. Stop the API first and preserve any existing
+SQLite backup. For example, from the repository root:
 
 ```sh
 dotnet run --project API/Team7Books.Api.csproj --launch-profile http -- \
   --Bookstore:ImportLegacy=true \
-  --Bookstore:LegacySourcePath="$PWD/API/App_Data/bookstore-state.json"
+  --Bookstore:LegacySourcePath="$PWD/API/App_Data/legacy/bookstore-state.json" \
+  --Bookstore:DatabasePath="$PWD/API/App_Data/imported-demo.db"
 ```
 
-Use the archive path instead if the JSON has already been archived. The optional
-`--Bookstore:DatabasePath` selects a different destination. The importer accepts
+Select the actual archived filename (which may have a unique suffix). The importer accepts
 only an uninitialized destination, validates compatibility, verifies every
 mapped value before commit, and preserves the source byte-for-byte. If no MIS
 key is available, use the noninteractive startup form above.
 
-After successful import, stop and restart with the normal command to verify SQLite
-can load without the import options. Stop again before moving the original JSON
-to the ignored `API/App_Data/legacy/` folder. Verify its checksum before and after
-moving and choose an unused archive filename. Keep that archive private.
+After successful import, restart with only the same DatabasePath override to load
+that separate database without import options. Explicit import does not move its
+selected source and refuses initialized destinations. Keep archives private.
 
 Each mutation commits inventory, receipts, accounts, cards, offers, rewards and ID
 counters together before publishing the in-memory snapshot. One API process owns a
@@ -239,12 +249,13 @@ Optional environment variables (or the equivalent `Bookstore:` configuration key
 | `Bookstore__DatabasePath` | SQLite file; default `API/App_Data/bookstore.db`. |
 | `Bookstore__ImportLegacy` | Explicit one-time import. Default false. |
 | `Bookstore__LegacySourcePath` | Exact JSON path for explicit import. Merely setting it does not authorize import. |
-| `Bookstore__StatePath` | Deprecated legacy recovery hint. Does not choose the database or authorize import. |
+| `Bookstore__StatePath` | Deprecated and ignored during ordinary startup. Does not choose the database, load JSON, or gate seeding. |
 | `Bookstore__SeedPath` | Alternative seed CSV; normally the copy supplied by the build. |
 
 Use absolute paths to avoid working-directory ambiguity. For an isolated store, set
 DatabasePath to a file in a new temporary directory and keep ImportLegacy false.
-Clear any configured legacy source or recovery hint before running isolated seed tests. Runtime databases, credentials, and test artifacts
+LegacySourcePath has no effect unless ImportLegacy is explicitly enabled; deprecated
+JSON settings are ignored. Runtime databases, credentials, archives and test artifacts
 are ignored and must not accompany a source download. See [SQLite schema and SQL
 examples](API/DATABASE.md) for optional read-only inspection in a SQLite tool.
 
@@ -370,7 +381,7 @@ Set `MIS_NAMED_TOOL_CHOICE=false` for providers that do not accept named selecti
 
 For the opt-in stress suite, start a separate loopback API with temporary
 `Bookstore__DatabasePath`, migration disabled, and a non-default port.
-Leave legacy source and recovery path overrides unset for that test process.
+Keep explicit legacy import disabled for that test process.
 `python3 tests/assistant_stress.py --allow-live --base http://localhost:5213 --out .test-artifacts/stress.jsonl`
 records semantic checks and simulated cart outcomes. Add `--browser` using the
 Playwright environment to check actual cart writes and receipts, or `--only A B C D E F G H I --repeat 3`

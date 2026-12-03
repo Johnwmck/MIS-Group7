@@ -15,9 +15,13 @@ from the imported model's `StoreState.Version`; `application_id` identifies this
 imported rows, fidelity verification and initialization marker commit together.
 Legacy migration requires both `Bookstore:ImportLegacy=true` and an explicit
 `Bookstore:LegacySourcePath`. The compatibility reader is isolated in
-`LegacyBookstoreImport.cs`. Normal SQLite startup ignores archived snapshots
-after initialization and blocks seeding if recognized legacy data exists beside
-an uninitialized database. See the README for the migration command.
+`LegacyBookstoreImport.cs`. Normal startup seeds missing/pristine SQLite regardless
+of legacy JSON, and always preserves initialized SQLite data. After successful load
+or initialization, the old `bookstore-state.json` beside the selected database is
+archived into `legacy/` without reading its contents or overwriting existing files.
+Archival failure leaves JSON untouched, logs a warning and never blocks SQLite.
+Deprecated JSON path settings and existing archives do not gate normal startup.
+See the README for the optional explicit import command.
 
 An empty/pristine version-zero file can retry initialization; a populated unknown
 schema or a versioned database missing its marker is rejected.

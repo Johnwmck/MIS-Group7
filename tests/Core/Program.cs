@@ -40,6 +40,7 @@ var temporary = Path.Combine(Path.GetTempPath(), "team7-core-" + Guid.NewGuid().
 try
 {
     SqliteChecks.Run(root, temporary, Check);
+    StartupChecks.Run(root, temporary, Check);
     var dotenv = Path.Combine(temporary, ".env"); File.WriteAllText(dotenv, "MIS_LLM_KeY='placeholder'\nMIS_LLM_MODEL=test\n");
     Check(LocalEnvironment.Read(temporary)["MIS_LLM_KEY"] == "placeholder", "handout key spelling and quoted dotenv values supported");
     LocalKeySetup.SaveKey(temporary, "test-key-for-local-checks");

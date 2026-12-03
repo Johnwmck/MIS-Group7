@@ -71,8 +71,8 @@ static class SqliteChecks
         legacy.NextOrderId = 20; legacy.NextBookId = 9999;
         File.WriteAllText(Legacy("v1"), JsonSerializer.Serialize(legacy, json));
         var originalBytes = File.ReadAllBytes(Legacy("v1"));
-        Reject("legacy source selection alone never opts in to import", () => { using var store = Open("v1"); });
-        check(Scalar("v1", "PRAGMA user_version") == 0, "blocked startup leaves destination uninitialized");
+        using (var store = Open("ignored-source")) check(store.Books.Count == 573 && store.Orders.Count == 0,
+            "legacy source selection alone never opts in or blocks seeded startup");
         BookstoreState upgraded;
         using (var store = Open("v1", true))
         {
@@ -94,15 +94,15 @@ static class SqliteChecks
         Directory.CreateDirectory(archive);
         var archived = Path.Combine(archive, "bookstore-state-archived.json");
         File.WriteAllBytes(archived, originalBytes);
-        Reject("missing database with archived legacy state does not seed", () => { using var store = Open("archive-missing"); });
+        using (var store = Open("archive-missing")) check(store.Books.Count == 573, "archived JSON never prevents automatic seed initialization");
         using (var store = Open("v1")) check(Equal(upgraded, store.CreateSnapshot()), "initialized SQLite starts with archived JSON present");
         File.WriteAllText(archived, "{archived data was edited");
         using (var store = Open("v1")) check(Equal(upgraded, store.CreateSnapshot()), "later archive edits cannot affect initialized SQLite");
         File.Delete(archived);
         var standardLegacy = Path.Combine(directory, "bookstore-state.json");
         File.WriteAllBytes(standardLegacy, originalBytes);
-        Reject("missing database with legacy JSON at the old default path does not seed", () => { using var store = Open("old-default"); });
-        File.Delete(standardLegacy);
+        using (var store = Open("old-default")) check(store.Books.Count == 573 && store.Orders.Count == 0, "old default JSON is archived while SQLite initializes from seeds");
+        check(!File.Exists(standardLegacy) && originalBytes.SequenceEqual(File.ReadAllBytes(Path.Combine(archive, "bookstore-state.json"))), "automatic archival preserves original bytes");
 
         var oldSeed = SeedCatalog.Load(seed);
         var oldShape = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(oldSeed, json))!.AsObject();
@@ -153,7 +153,7 @@ static class SqliteChecks
             "initialized empty database remains empty on restart");
 
         File.WriteAllText(Legacy("invalid"), "{broken");
-        Reject("invalid legacy JSON blocks startup instead of reseeding", () => { using var store = Open("invalid", true); });
+        Reject("explicit import rejects invalid legacy JSON instead of reseeding", () => { using var store = Open("invalid", true); });
         check(File.ReadAllText(Legacy("invalid")) == "{broken" && Scalar("invalid", "SELECT count(*) FROM sqlite_master WHERE type='table'") == 0,
             "failed import leaves pristine database and unchanged JSON");
         var invalidShape = JsonSerializer.Serialize(rich, json).Replace("\"nextCustomerId\":100,", "");

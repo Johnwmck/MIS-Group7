@@ -28,9 +28,9 @@ public sealed class BookstoreStore : IDisposable
     public int NextCustomerId => state.NextCustomerId;
 
     // --- Startup loading and exclusive file ownership ---
-    // Saved state wins over seeds. A bad saved file must never trigger a reset.
+    // Initialized SQLite wins over seeds. Legacy demo JSON never gates startup.
 
-    public BookstoreStore(IWebHostEnvironment environment, IConfiguration configuration)
+    public BookstoreStore(IWebHostEnvironment environment, IConfiguration configuration, ILogger<BookstoreStore>? logger = null)
     {
         this.configuration = configuration;
         development = environment.IsDevelopment();
@@ -57,17 +57,16 @@ public sealed class BookstoreStore : IDisposable
                 if (sourcePath is not null)
                     return LegacyBookstoreImport.Read(sourcePath, seedPath, configuration, development);
 
-                var archive = Path.Combine(directory, "legacy");
-                if (File.Exists(Path.Combine(directory, "bookstore-state.json")) ||
-                    Directory.Exists(archive) && Directory.EnumerateFiles(archive, "*.json").Any() ||
-                    File.Exists(configuration["Bookstore:StatePath"]) || File.Exists(configuredSource))
-                    throw new InvalidDataException("Legacy bookstore data exists but SQLite is not initialized. Restore an existing SQLite backup or explicitly import with Bookstore:ImportLegacy=true and Bookstore:LegacySourcePath. No catalog was seeded.");
-
                 var initial = SeedCatalog.Load(seedPath);
                 StateMigration.Apply(initial, configuration, development);
                 SavedStateValidation.Validate(initial);
                 return initial;
             }, import);
+            if (!import) LegacyDemoArchive.TryArchive(directory, message =>
+            {
+                if (logger is not null) logger.LogWarning("{ArchiveWarning}", message);
+                else Console.Error.WriteLine("Warning: " + message);
+            });
         }
         catch (Exception error)
         {
