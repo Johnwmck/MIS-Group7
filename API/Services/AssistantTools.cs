@@ -148,8 +148,8 @@ public sealed class AssistantTools
     private ToolOutcome SearchTool(JsonElement args)
     {
         var query = GetString(args, "query");
-        var genre = Intent.Constraints.Genre ?? GetString(args, "genre");
-        var maxPrice = Intent.Constraints.MaxPrice ?? GetDecimal(args, "max_price");
+        var genre = Intent.Constraints.Genre ?? (Intent.ClearConstraints.Contains("genre") ? null : GetString(args, "genre"));
+        var maxPrice = Intent.Constraints.MaxPrice ?? (Intent.ClearConstraints.Contains("maxPrice") ? null : GetDecimal(args, "max_price"));
         var limit = Math.Clamp(Intent.Count ?? GetInt(args, "limit") ?? 4, 1, 6);
 
         var excluded = Intent.Kind == "recommend" ? null : GetString(args, "exclude_author");
@@ -157,6 +157,7 @@ public sealed class AssistantTools
             list.EnumerateArray().Select(v => v.GetInt32()).ToHashSet() : new HashSet<int>();
         ids.UnionWith(Intent.Constraints.ExcludeIds);
         var books = SearchBooks(query, genre, maxPrice, 1000)
+            .Where(b => Intent.Constraints.MaxPriceExclusive != true || maxPrice is null || EffectivePrice(b) < maxPrice)
             .Where(b => (string.IsNullOrWhiteSpace(Intent.Constraints.Author) || b.Author.Contains(Intent.Constraints.Author, StringComparison.OrdinalIgnoreCase)) && !Intent.Constraints.ExcludeAuthors.Any(a => b.Author.Contains(a, StringComparison.OrdinalIgnoreCase)))
             .Where(b => (string.IsNullOrWhiteSpace(excluded) || !b.Author.Contains(excluded, StringComparison.OrdinalIgnoreCase)) && !ids.Contains(b.Id)).Take(limit).ToList();
         if (books.Count == 0)
@@ -236,7 +237,7 @@ public sealed class AssistantTools
     private ToolOutcome AddToCartTool(JsonElement args)
     {
         var id = Intent.BookId ?? GetInt(args, "book_id");
-        if (Conversation.RecommendationUnresolved && id.HasValue)
+        if (Conversation.RecommendationUnresolved && id.HasValue && !(Intent.ListBack.HasValue && Intent.Position.HasValue && !Intent.PositionUnavailable))
             return new() { Content = Error("The last refinement didn’t produce a new list. Please name the book you want or ask for a new list before choosing by position.") };
         var title = GetString(args, "title");
         var quantity = Intent.Quantity ?? 1;
@@ -269,8 +270,12 @@ public sealed class AssistantTools
 
         if (args.TryGetProperty("quantity", out var q) && GetInt(args, "quantity") is null)
             return new() { Content = Error("Quantity must be a whole number.") };
-        if (Intent.Kind == "resolve" && Conversation.Candidates.Count > 0 && !Conversation.Candidates.Contains(book.Id))
-            return new() { Content = Error("Choose one of the displayed editions, or make a new request.") };
+        if (Intent.Kind is ("resolve" or "correct") && Conversation.Candidates.Count > 0 &&
+            !Conversation.Candidates.Contains(book.Id) && !ExplicitlyNamed(book.Title))
+            return new() { Content = Error("Choose one of the displayed editions, or name the exact catalog title you want.") };
+        if (id.HasValue && !string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(Intent.Subject) &&
+            ResolveTitle(title) is [var exactTitle] && exactTitle.Id != book.Id)
+            return new() { Content = Error("Those references point to different books. Please choose one exact title.") };
         var inCart = Request.Cart.FirstOrDefault(i => i.BookId == book.Id)?.Quantity ?? 0;
         if (Intent.QuantityMode == "maximum") quantity = Math.Min(1000, book.Inventory) - inCart;
         var error = quantity < 1 || quantity > 1000 ? "Quantity must be 1–1000." : GetAddToCartError(book, quantity + inCart);
@@ -312,7 +317,7 @@ public sealed class AssistantTools
             var now = DateTimeOffset.UtcNow;
             var c = CustomerSession.Find(User, store.Customers);
             return new() { Content = JsonSerializer.Serialize(new { member = c is not null,
-                balance = c is null ? (int?)null : PricingService.Balance(store.Rewards, c.Id),
+                balance = c is null ? (long?)null : PricingService.Balance(store.Rewards, c.Id),
                 rules = PricingService.RewardsRule, policies = AssistantKnowledge.Faqs,
                 promotions = store.Promotions.Where(p => p.Active && now >= p.StartsAt && now < p.EndsAt).Select(p => new { p.Name, p.PercentOff, p.MembersOnly, p.StartsAt, p.EndsAt,
                     eligibleBooks = p.BookIds.Count, sampleBooks = store.Books.Where(b => p.BookIds.Contains(b.Id)).Take(6).Select(b => new { b.Id, b.Title }) }) }, JsonOptions) };
@@ -344,10 +349,14 @@ public sealed class AssistantTools
         }
         var cards = books.Select(ToCard).ToList();
         // Reading a series is independent of the browser cart and requested quantities.
-        if (!add) return new() { Books = cards, Content = JsonSerializer.Serialize(new {
+        if (!add)
+        {
+            Conversation.LastDisplayedSeriesName = Conversation.Focus;
+            return new() { Books = cards, Content = JsonSerializer.Serialize(new {
             entries = books.Select(b => new { b.Id, b.Title, b.SeriesOrder, price = EffectivePrice(b), availability = DescribeAvailability(b) }),
             note = "Catalog reading order uses numeric seriesOrder; publication order is not available."
-        }, JsonOptions) };
+            }, JsonOptions) };
+        }
         var duplicates = books.Where(b => Request.Cart.Any(i => i.BookId == b.Id)).ToList();
         // Duplicate policy comes from the validated interpretation of this customer turn.
         bool? include = Intent.Duplicates == "include" ? true : Intent.Duplicates == "missing" ? false : null;
@@ -373,6 +382,13 @@ public sealed class AssistantTools
         return new() { Books = cards, Actions = actions, Notes = skipped, Content = JsonSerializer.Serialize(new {
             entries = books.Select(b => new { b.Id, b.Title, b.SeriesOrder, price = EffectivePrice(b), availability = DescribeAvailability(b) }),
             skipped, prepared = actions.Count, note = "Catalog reading order uses numeric seriesOrder. Publication order is not available. Only catalog entries are included. Browser confirmation is required for additions." }, JsonOptions) };
+    }
+
+    private bool ExplicitlyNamed(string title)
+    {
+        var name = NormalizeTitle(title);
+        return name.Length >= 8 &&
+            NormalizeTitle(Request.Messages.LastOrDefault()?.Content ?? "").Contains(name, StringComparison.Ordinal);
     }
 
     public static string NormalizeTitle(string value) => new(value.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());

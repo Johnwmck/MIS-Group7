@@ -14,7 +14,7 @@ Payments are simulated: no money is charged, books shipped, or emails sent.
   external book covers, and the optional MIS assistant. Covers have a local
   placeholder; CDN outages can affect styling and interactive components.
 
-Running the application does **not** require Node, Python, Playwright, a database,
+Running the application does **not** require Node, Python, Playwright, a separate database installation,
 a local model, or a separate frontend server.
 
 ## Download and start
@@ -158,23 +158,52 @@ purchase recovery data.
   balance after reversal; future earnings offset it. There are no guest returns,
   exchanges, real refunds, shipment tracking, or email delivery.
 
+Catalog editors accept prices from $0 to $1,000,000 with up to two decimal places.
+Checkout retains its $1,000,000 merchandise limit. Historical amounts remain stored
+as exact SQLite cents.
+
+If a recommendation update fails, the assistant can still use the last verified
+cards for context. Choose by title or request a new list before attempting another
+positional addition. If you give an out-of-range position, the assistant asks you
+to correct it. To broaden recommendations, say which filter should be removed,
+such as “any genre, keep the same budget.”
+
 ## Saved data, backup, and reset
 
 Runtime data lives in the relational SQLite database **`API/App_Data/bookstore.db`**.
-The normal startup command creates it automatically; the .NET package includes the
-SQLite engine. No database server, account, Python, Node, or GUI is needed to run.
+The normal startup command creates it on a clean installation. The .NET package
+includes the SQLite engine. No database server, account, Python, Node, or GUI is needed to run.
 The CSV remains seed data, not a live inventory file.
 
-Startup loads an initialized database and applies supported ordered schema migrations.
-It never reseeds a valid empty database. When no initialized database exists, startup
-imports `API/App_Data/bookstore-state.json` if present, using the existing version 1/2
-validation and catalog metadata upgrades. It verifies all migrated values before
-committing. The original JSON stays unchanged as a recovery source and is never
-written again. Later JSON edits are ignored. Without either source, startup imports
-the 573-book catalog and creates initial staff/offers under the existing environment
-rules. Corrupt JSON/databases, unknown schemas, and missing initialization markers
-stop startup without replacement. An interrupted first transaction rolls back and
-can retry from the unchanged source.
+Startup loads SQLite and applies supported ordered schema migrations, including when
+the initialized database is empty. A clean download with neither a database nor
+recognized legacy state seeds the 573-book catalog and initial staff/offers.
+Legacy JSON is never loaded by normal startup. If SQLite is uninitialized and
+`bookstore-state.json` or a JSON file in `legacy/` is present beside the target
+database, startup stops with recovery instructions. Corrupt or unsupported
+SQLite never triggers import or seeding.
+
+### Explicit migration from legacy JSON
+
+Stop the API first. Preserve the JSON and any SQLite backup. With the legacy JSON
+still at its old location, run from the repository root:
+
+```sh
+dotnet run --project API/Team7Books.Api.csproj --launch-profile http -- \
+  --Bookstore:ImportLegacy=true \
+  --Bookstore:LegacySourcePath="$PWD/API/App_Data/bookstore-state.json"
+```
+
+Use the archive path instead if the JSON has already been archived. The optional
+`--Bookstore:DatabasePath` selects a different destination. The importer accepts
+only an uninitialized destination, validates compatibility, verifies every
+mapped value before commit, and preserves the source byte-for-byte. If no MIS
+key is available, use the noninteractive startup form above.
+
+After successful import, stop and restart with the normal command to verify SQLite
+can load without the import options. Stop again before moving the original JSON
+to the ignored `API/App_Data/legacy/` folder. Verify its checksum before and after
+moving and choose an unused archive filename. Keep that archive private.
 
 Each mutation commits inventory, receipts, accounts, cards, offers, rewards and ID
 counters together before publishing the in-memory snapshot. One API process owns a
@@ -208,12 +237,14 @@ Optional environment variables (or the equivalent `Bookstore:` configuration key
 | Variable | Purpose |
 | --- | --- |
 | `Bookstore__DatabasePath` | SQLite file; default `API/App_Data/bookstore.db`. |
-| `Bookstore__StatePath` | Legacy JSON import source; default `API/App_Data/bookstore-state.json`. If set without DatabasePath, the database is the same path with a `.db` extension, preserving isolation for older launch scripts. |
+| `Bookstore__ImportLegacy` | Explicit one-time import. Default false. |
+| `Bookstore__LegacySourcePath` | Exact JSON path for explicit import. Merely setting it does not authorize import. |
+| `Bookstore__StatePath` | Deprecated legacy recovery hint. Does not choose the database or authorize import. |
 | `Bookstore__SeedPath` | Alternative seed CSV; normally the copy supplied by the build. |
 
 Use absolute paths to avoid working-directory ambiguity. For an isolated store, set
-both DatabasePath and StatePath to files in a temporary directory so the normal legacy
-source is not imported or locked. Runtime databases, credentials, and test artifacts
+DatabasePath to a file in a new temporary directory and keep ImportLegacy false.
+Clear any configured legacy source or recovery hint before running isolated seed tests. Runtime databases, credentials, and test artifacts
 are ignored and must not accompany a source download. See [SQLite schema and SQL
 examples](API/DATABASE.md) for optional read-only inspection in a SQLite tool.
 
@@ -262,7 +293,7 @@ On Windows, use a temporary virtual environment and its `Scripts/python.exe` and
 `PLAYWRIGHT_CHANNEL=chrome` or `PLAYWRIGHT_EXECUTABLE_PATH` to an installed browser.
 Tests cover pricing, persistence, ownership, refunds, simulated-provider transport,
 checkout recovery, browser flows, cart races, cancellation, and storage failures.
-They use isolated SQLite databases and verify that existing store JSON is unchanged.
+They use isolated SQLite databases and verify that the existing store database and legacy JSON are unchanged.
 Core checks cover full legacy import fidelity, real SQLite rollback failures, schema
 rejection, interrupted initialization, empty stores, locking, and backup/restore.
 HTTP checks also cover concurrent last-copy purchases, retries after restart, and
@@ -327,7 +358,7 @@ only requested policies; current offers and the signed-in points balance are inc
 only when requested. Missing topic routing asks a short clarification rather than
 returning the entire FAQ. Raw model prose remains excluded from factual replies.
 
-For live acceptance, run `python3 tests/mis_critical_chains.py --allow-live`.
+For live acceptance, run `python3 tests/mis_critical_chains.py --allow-live` against an isolated API. Add `--closeout` for position correction, clear-filter, quantity, cancellation and acknowledgment conversations.
 It runs the six critical chains three times with fresh conversation state and
 simulated carts. For synthetic debugging, set `MIS_DIAGNOSTICS=true` before
 starting the local API and redirect console output to an ignored `.log` file.
@@ -336,3 +367,12 @@ The request ID joins server stages with optional browser console messages
 Server traces omit free text, account and order details, credentials and
 continuation tokens. Named interpretation selection is enabled by default.
 Set `MIS_NAMED_TOOL_CHOICE=false` for providers that do not accept named selection.
+
+For the opt-in stress suite, start a separate loopback API with temporary
+`Bookstore__DatabasePath`, migration disabled, and a non-default port.
+Leave legacy source and recovery path overrides unset for that test process.
+`python3 tests/assistant_stress.py --allow-live --base http://localhost:5213 --out .test-artifacts/stress.jsonl`
+records semantic checks and simulated cart outcomes. Add `--browser` using the
+Playwright environment to check actual cart writes and receipts, or `--only A B C D E F G H I --repeat 3`
+to repeat the critical conversations. The results omit continuation tokens and
+cookies. Review semantic failures separately from transport blocks.

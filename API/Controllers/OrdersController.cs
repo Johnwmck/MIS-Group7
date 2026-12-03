@@ -65,7 +65,7 @@ public class OrdersController : ControllerBase
                     return Conflict(new { error = "A selected book is unavailable or exceeds stock. Return to your cart." });
                 var p = PricingService.Best(b, store.Promotions, customer is not null, DateTimeOffset.UtcNow);
                 var price = PricingService.Price(b, p);
-                if (b.Price > 1_000_000m || merchandise + price * i.Quantity > 1_000_000m)
+                if (b.Price > CatalogValidation.MaxCheckoutMerchandise || merchandise + price * i.Quantity > CatalogValidation.MaxCheckoutMerchandise)
                     return BadRequest(new { error = "The demo checkout limit is $1,000,000 in merchandise." });
                 merchandise += price * i.Quantity; regular += b.Price * i.Quantity;
                 lines.Add(new { bookId = b.Id, quantity = i.Quantity, price, regularPrice = b.Price, promotionName = p?.Name });
@@ -136,7 +136,7 @@ public class OrdersController : ControllerBase
             foreach (var entry in request.Items)
             {
                 if (entry.BookId < 1 || entry.Quantity < 1 || entry.Price is null ||
-                    !CatalogValidation.IsMoney(entry.Price.Value))
+                    !CatalogValidation.IsMoney(entry.Price.Value) || entry.Price > CatalogValidation.MaxCheckoutMerchandise)
                     return BadRequest(new { error = "Book IDs, quantities, and reviewed prices are invalid." });
 
                 var book = store.Books.Find(book => book.Id == entry.BookId);
@@ -152,7 +152,7 @@ public class OrdersController : ControllerBase
                 if (entry.Price != unitPrice)
                     return Conflict(new { error = $"{book.Title}: the price changed. Refresh checkout to review it." });
 
-                if (book.Price > 1_000_000m || total + unitPrice * entry.Quantity > 1_000_000m)
+                if (book.Price > CatalogValidation.MaxCheckoutMerchandise || total + unitPrice * entry.Quantity > CatalogValidation.MaxCheckoutMerchandise)
                     return BadRequest(new { error = "The demo checkout limit is $1,000,000 in merchandise." });
                 try { total += unitPrice * entry.Quantity; }
                 catch (OverflowException)

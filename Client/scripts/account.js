@@ -299,8 +299,6 @@ async function refreshOrders() {
 
 function openRefundForm(order, type, trigger) {
     const isReturn = type === 'Return';
-    body.appendChild(createElement('p', 'member-price-note', 'Offer savings: ' + currencyFormatter.format(order.promotionSavings || 0) +
-        ' · Rewards used: ' + currencyFormatter.format(order.rewardDiscount || 0) + ' · Points earned: ' + (order.pointsEarned || 0)));
     const totals = getOrderTotals(order);
     refundTarget = { order: order, type: type, trigger: trigger, done: false };
 
@@ -344,6 +342,10 @@ refundModalElement.addEventListener('shown.bs.modal', function () {
 
 // After a refund the order card is redrawn, so focus moves to the success
 // message; otherwise it returns to the button that opened the form.
+refundModalElement.addEventListener('hide.bs.modal', function (event) {
+    if (refundBusy && !refundTarget?.done) event.preventDefault();
+});
+
 refundModalElement.addEventListener('hidden.bs.modal', function () {
     if (refundTarget && refundTarget.done) {
         orderMessage.focus();

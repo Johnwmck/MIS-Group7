@@ -35,6 +35,6 @@ public static class PricingService
         if (p.BookIds is null || p.BookIds.Count == 0 || p.BookIds.Distinct().Count() != p.BookIds.Count || p.BookIds.Any(id => !books.Any(b => b.Id == id))) return "Choose one or more distinct catalog books.";
         return "";
     }
-    public static int Balance(IEnumerable<RewardEntry> ledger, int customerId) => ledger.Where(e => e.CustomerId == customerId).Sum(e => e.Points);
-    public static int MaxRedemption(int balance, decimal merchandise) => Math.Max(0, Math.Min(balance / 100, (int)Math.Min(int.MaxValue / 100, decimal.Floor(merchandise / 5)))) * 100;
+    public static long Balance(IEnumerable<RewardEntry> ledger, int customerId) => ledger.Where(e => e.CustomerId == customerId).Sum(e => (long)e.Points);
+    public static int MaxRedemption(long balance, decimal merchandise) => (int)Math.Max(0L, Math.Min(balance / 100, (long)Math.Min(int.MaxValue / 100, decimal.Floor(merchandise / 5)))) * 100;
 }

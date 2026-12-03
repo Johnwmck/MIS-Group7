@@ -24,7 +24,8 @@ async function validateAssistantSession() {
     const identity = (await response.json()).context;
     const previous = sessionStorage.getItem('assistantServerContext');
     if (previous !== identity) {
-        invalidateAssistant();
+        if (previous !== null || ['assistantContinuation', 'assistantHistory', 'assistantPending'].some(key => sessionStorage.getItem(key)))
+            invalidateAssistant();
         sessionStorage.setItem('assistantServerContext', identity);
     }
     return identity;
@@ -386,9 +387,10 @@ async function sendAssistantMessage(text, retry = false) {
     const state = assistantState;
     if (state.busy) return;
     if (!retry && !(text || '').trim()) return;
+    const submissionGeneration = assistantGeneration;
     state.send.disabled = true;
     try { await validateAssistantSession(); } catch (error) { state.send.disabled = false; state.status.textContent = error.message; return; }
-    if (state.busy) return;
+    if (state.busy || submissionGeneration !== assistantGeneration) return;
     let pending = retry ? JSON.parse(sessionStorage.getItem('assistantPending') || 'null') : null;
     text = (text || '').trim();
     if (!pending && !text) { state.send.disabled = false; return; }

@@ -34,7 +34,7 @@ internal sealed partial class SqliteBookstorePersistence : IDisposable
         catch { connection.Dispose(); throw; }
     }
 
-    public BookstoreState Initialize(Func<BookstoreState> initialState, string source)
+    public BookstoreState Initialize(Func<BookstoreState> initialState, bool importLegacy)
     {
         using var transaction = connection.BeginTransaction();
         var version = Convert.ToInt32(Scalar("PRAGMA user_version;", transaction));
@@ -48,7 +48,7 @@ internal sealed partial class SqliteBookstorePersistence : IDisposable
             var candidate = initialState(); // validate/import before creating tables
             ApplyMigrations(0, transaction);
             Write(candidate, transaction);
-            Insert("StoreMetadata", transaction, ["Id", "Source", "InitializedAt"], 1, source, DateTimeOffset.UtcNow.ToString("O", invariant));
+            Insert("StoreMetadata", transaction, ["Id", "Source", "InitializedAt"], 1, importLegacy ? "legacy-json" : "seed", DateTimeOffset.UtcNow.ToString("O", invariant));
             var loaded = Read(transaction);
             SavedStateValidation.Validate(loaded);
             // Verify every field, nested record, position, counter and decimal,
@@ -60,6 +60,7 @@ internal sealed partial class SqliteBookstorePersistence : IDisposable
         }
         if (applicationId != ApplicationId || version < 1 || version > Migrations.Length)
             throw new InvalidDataException("Unsupported bookstore database schema. It was not replaced.");
+        if (importLegacy) throw new InvalidDataException("Legacy import requires an uninitialized SQLite destination. The existing database was not changed.");
         ApplyMigrations(version, transaction);
         if (Convert.ToInt32(Scalar("SELECT count(*) FROM StoreMetadata WHERE Id = 1;", transaction)) != 1)
             throw new InvalidDataException("Bookstore database initialization marker is missing. Preserve it and restore a backup.");
@@ -78,7 +79,7 @@ internal sealed partial class SqliteBookstorePersistence : IDisposable
             Execute(Migrations[index], transaction);
             Execute($"PRAGMA user_version = {index + 1};", transaction);
         }
-        Execute($"PRAGMA application_id = {ApplicationId};", transaction);
+        if (version == 0) Execute($"PRAGMA application_id = {ApplicationId};", transaction);
     }
 
     public void Save(BookstoreState candidate)

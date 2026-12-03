@@ -43,6 +43,17 @@ def run(base, check):
             p.evaluate("window.ctrl=assistantState.controller;"+action+";modelRelease({reply:'late',actions:[]});delete window.modelRelease")
             p.wait_for_timeout(50)
             check(p.evaluate("!assistantState.history.some(t=>t.content==='late')"),label+' suppresses late response')
+        p.evaluate("""() => {
+            window.savedSessionValidation = validateAssistantSession;
+            validateAssistantSession = () => new Promise(resolve => { window.finishSessionCheck = resolve; });
+            sendAssistantMessage('discard this before any model work');
+        }""")
+        p.wait_for_function("typeof window.finishSessionCheck === 'function'")
+        p.locator('#assistantClear').evaluate('button => button.click()')
+        p.evaluate("finishSessionCheck('A'); validateAssistantSession=savedSessionValidation; void 0")
+        check(p.evaluate("""!assistantState.busy && !assistantState.history.some(t =>
+            t.content === 'discard this before any model work') && !assistantState.send.disabled"""),
+            'clear during initial identity validation discards a queued assistant request')
         p.evaluate("sessionStorage.setItem('assistantServerContext','old');sessionStorage.setItem('assistantHistory','private')")
         p.evaluate('validateAssistantSession()')
         check(p.evaluate("!sessionStorage.getItem('assistantHistory')"),'server session invalidation clears private state')

@@ -34,7 +34,7 @@ public static class GroundedAssistantReply
         {
             var filters = new List<string>();
             if (!string.IsNullOrWhiteSpace(intent.Constraints.Genre)) filters.Add(intent.Constraints.Genre);
-            if (intent.Constraints.MaxPrice is decimal price) filters.Add($"up to ${price:0.00}");
+            if (intent.Constraints.MaxPrice is decimal price) filters.Add(intent.Constraints.MaxPriceExclusive == true ? $"under ${price:0.00}" : $"up to ${price:0.00}");
             if (!string.IsNullOrWhiteSpace(intent.Constraints.Author)) filters.Add("by " + intent.Constraints.Author);
             if (intent.Constraints.ExcludeAuthors.Count > 0) filters.Add("excluding " + string.Join(", ", intent.Constraints.ExcludeAuthors));
             if (intent.Constraints.ExcludeIds.Count > 0) filters.Add("excluding your rejected selections");
@@ -71,7 +71,7 @@ public static class GroundedAssistantReply
     private static string? PolicyAnswer(string topic, JsonElement data)
     {
         if (topic == "balance") return data.TryGetProperty("balance", out var balance) && balance.ValueKind == JsonValueKind.Number
-            ? $"Your current reward balance is {balance.GetInt32()} points." : "Sign in to see your own reward balance.";
+            ? $"Your current reward balance is {balance.GetInt64()} points." : "Sign in to see your own reward balance.";
         if (topic == "promotions") {
             var member = data.GetProperty("member").GetBoolean();
             var offers = data.GetProperty("promotions").EnumerateArray()

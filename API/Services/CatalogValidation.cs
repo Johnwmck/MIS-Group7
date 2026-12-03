@@ -24,8 +24,14 @@ public static class CatalogValidation
 
     // --- Money and complete catalog-record validation ---
     // Check exact decimal values; reject fractional cents instead of rounding input.
+    public const decimal MaxStoredMoney = long.MaxValue / 100m;
+    public const decimal MaxCheckoutMerchandise = 1_000_000m;
+
     public static bool IsMoney(decimal value) =>
-        value >= 0 && value == decimal.Round(value, 2);
+        value >= 0 && value <= MaxStoredMoney && value == decimal.Round(value, 2);
+
+    public static string GetWriteError(Book book) =>
+        book.Price > MaxCheckoutMerchandise ? "Price must be at most $1,000,000." : GetError(book);
 
     public static string GetError(Book book)
     {

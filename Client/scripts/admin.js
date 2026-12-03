@@ -130,7 +130,7 @@ function renderInventory() {
             <td>
                 <div class="input-group input-group-sm" style="max-width: 230px;">
                     <span class="input-group-text">$</span>
-                    <input type="number" min="0" step="0.01"
+                    <input type="number" min="0" max="1000000" step="0.01"
                         class="form-control price-input" value="${book.price}"
                         style="min-width: 70px;">
                     <button type="button"
@@ -175,7 +175,7 @@ function renderInventory() {
             const price = row.querySelector('.price-input').valueAsNumber;
 
             if (!isValidBookPrice(price)) {
-                showAdminMessage('Price must be nonnegative with no more than two decimal places.', true);
+                showAdminMessage('Price must be between $0 and $1,000,000 with no more than two decimal places.', true);
                 return;
             }
 
@@ -361,7 +361,7 @@ document.getElementById('saveBookButton').addEventListener('click', async functi
 
     if (invalid) {
         bookFormError.textContent =
-            'Complete all required fields. Price must be nonnegative with at most two decimal places, ' +
+            'Complete all required fields. Price must be between $0 and $1,000,000 with at most two decimal places, ' +
             'and inventory must be a nonnegative whole number. ' +
             'Reading sequence must be nonnegative and requires a series name.';
         bookFormError.classList.remove('d-none');

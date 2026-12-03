@@ -27,7 +27,7 @@ function preserveExcelText(value) {
 // a leading apostrophe makes Excel show it as plain text.
 function neutralizeSpreadsheetFormula(value) {
     const stringValue = String(value ?? '');
-    return /^[=+\-@\t\r]/.test(stringValue) ? "'" + stringValue : stringValue;
+    return /^(?:\s*[=+\-@]|[\t\r\n])/.test(stringValue) ? "'" + stringValue : stringValue;
 }
 
 function buildOrderCsv(orders) {

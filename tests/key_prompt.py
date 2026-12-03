@@ -8,7 +8,7 @@ def run():
         env=os.environ.copy()
         for key in list(env):
             if key.upper()=='MIS_LLM_KEY': del env[key]
-        env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__StatePath=str(root/'state.json'))
+        env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__DatabasePath=str(root/'store.db'))
         secret='interactive-test-secret-not-real'
         def session(entry=None,save=None,cancel=False):
             with socket.socket() as s: s.bind(('127.0.0.1',0)); port=s.getsockname()[1]

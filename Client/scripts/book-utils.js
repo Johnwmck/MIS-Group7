@@ -12,7 +12,7 @@ const LOW_STOCK_THRESHOLD = 5;
 const SALES_TAX_RATE = 0.10;
 
 function isValidBookPrice(price) {
-    return Number.isFinite(price) && price >= 0 && price === Number(price.toFixed(2));
+    return Number.isFinite(price) && price >= 0 && price <= 1_000_000 && price === Number(price.toFixed(2));
 }
 
 // --- Purchase previews and saved-order totals ---

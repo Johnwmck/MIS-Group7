@@ -49,7 +49,7 @@ public class BooksController : ControllerBase
     public ActionResult<Book> Create([FromBody] Book newBook)
     {
         newBook.Isbn = CatalogValidation.NormalizeIsbn(newBook.Isbn).ToUpperInvariant();
-        var error = CatalogValidation.GetError(newBook);
+        var error = CatalogValidation.GetWriteError(newBook);
 
         if (error != "")
         {
@@ -86,7 +86,9 @@ public class BooksController : ControllerBase
         }
 
         updatedBook.Isbn = CatalogValidation.NormalizeIsbn(updatedBook.Isbn).ToUpperInvariant();
-        var error = CatalogValidation.GetError(updatedBook);
+        var error = User.IsInRole("Admin") ? CatalogValidation.GetWriteError(updatedBook) :
+            updatedBook.Inventory < 0 ? "Inventory cannot be negative." :
+            updatedBook.Status is not ("Active" or "Inactive") ? "Status must be Active or Inactive." : "";
 
         if (error != "")
         {

@@ -34,7 +34,7 @@ def stop(process, tree=False):
 def source_only(directory):
     clean=directory/'source'; clean.mkdir()
     # Copy current source, including local changes, using an explicit allowlist.
-    extensions={'.cs','.csproj','.json','.html','.css','.js','.csv'}
+    extensions={'.cs','.csproj','.json','.html','.css','.js','.csv','.svg','.jpg'}
     for folder in ['API','Client','Seed Data']:
         for source in (ROOT/folder).rglob('*'):
             if not source.is_file() or source.suffix not in extensions: continue
@@ -44,7 +44,7 @@ def source_only(directory):
     check(not (clean/'API/.env').exists() and not (clean/'API/App_Data').exists(),'clean source copy excludes secrets and runtime data')
     env=os.environ.copy()
     for name in list(env):
-        if name.startswith('Bookstore__') or name.upper()=='MIS_LLM_KEY': del env[name]
+        if name.casefold().startswith('bookstore__') or name.upper()=='MIS_LLM_KEY': del env[name]
     env['MIS_LLM_KEY']=''
     built=subprocess.run(['dotnet','build','API/Team7Books.Api.csproj'],cwd=clean,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     check(built.returncode==0,'clean source-only checkout restores and builds with the .NET SDK')
@@ -59,12 +59,15 @@ def source_only(directory):
                 'normal dotnet run command automatically initializes the default SQLite path without database setup or an MIS key')
             with urllib.request.urlopen(base+'/catalog.html') as response:
                 check(response.status==200,'clean checkout serves the same-origin frontend')
+            image=next((clean/'Client').rglob('*.svg')).relative_to(clean/'Client')
+            with urllib.request.urlopen(base+'/'+image.as_posix()) as response:
+                check(response.status==200,'clean checkout serves bundled frontend images')
             check(not (clean/'API/App_Data/bookstore-state.json').exists(),'fresh startup never creates a parallel JSON database')
         finally: stop(process,tree=True)
 
 def live(directory, browser):
     env=os.environ.copy()
-    env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__DatabasePath=str(directory/'live.db'),Bookstore__StatePath=str(directory/'absent-legacy.json'))
+    env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__DatabasePath=str(directory/'live.db'))
     base='http://127.0.0.1:'+str(free_port())
     with open(directory/'live-server.log','w') as log:
         process=subprocess.Popen(['dotnet',str(ROOT/'API/bin/Debug/net10.0/Team7Books.Api.dll'),'--urls',base],cwd=ROOT,env=env,

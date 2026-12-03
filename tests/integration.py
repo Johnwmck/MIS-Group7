@@ -11,13 +11,14 @@ def check(condition, label):
 def free_port():
     with socket.socket() as s: s.bind(('127.0.0.1', 0)); return s.getsockname()[1]
 class Api:
-    def __init__(self, base):
+    def __init__(self, base, timeout=30):
+        self.timeout = timeout
         self.continuation = None; self.base = base; self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
     def call(self, method, path, data=None, status=200):
         req = urllib.request.Request(self.base + path, data=None if data is None else json.dumps(data).encode(), method=method,
             headers={'Content-Type': 'application/json'})
-        try: r = self.opener.open(req, timeout=30)
+        try: r = self.opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as error: r = error
         raw = r.read(); body = json.loads(raw) if raw else None
         assert r.status == status, (method, path, r.status, status, body)
@@ -85,6 +86,10 @@ class MockModel(http.server.BaseHTTPRequestHandler):
                 if 'order' in text and 'forbidden' not in text and text not in self.fixtures: name,args='lookup_order',dict(order_id=int(text.split('order ')[-1].split()[0]),email='checkout@example.com',customer_id=1)
                 if 'deals' in text: name,args='store_information',{}
                 if text in self.fixtures: _,name,args=self.fixtures[text]
+                if name is None:
+                    event(dict(content='No tool call.')); event({},'stop')
+                    self.wfile.write(b'data: [DONE]\n\n'); self.wfile.flush()
+                    return
                 encoded=json.dumps(args); midpoint=len(encoded)//2
                 event(dict(tool_calls=[dict(index=0,id='tool-1',type='function',function=dict(name=name,arguments=encoded[:midpoint]))]))
                 event(dict(tool_calls=[dict(index=0,function=dict(arguments=encoded[midpoint:]))]))
@@ -96,12 +101,12 @@ class MockModel(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError): pass
 
 def run(browser=False):
-    original = ROOT/'API/App_Data/bookstore-state.json'
-    original_hash = hashlib.sha256(original.read_bytes()).hexdigest() if original.exists() else None
+    originals = [ROOT/'API/App_Data'/name for name in ('bookstore-state.json','bookstore.db')]
+    original_hashes = {path: hashlib.sha256(path.read_bytes()).digest() if path.exists() else None for path in originals}
     with tempfile.TemporaryDirectory(prefix='team7-integration-') as tmp:
         tmp=pathlib.Path(tmp); state=tmp/'bookstore.db'; port=free_port(); mock_port=free_port(); base=f'http://127.0.0.1:{port}'
         mock=http.server.ThreadingHTTPServer(('127.0.0.1',mock_port),MockModel); threading.Thread(target=mock.serve_forever,daemon=True).start()
-        env=os.environ.copy(); env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__DatabasePath=str(state),Bookstore__StatePath=str(tmp/'legacy.json'),MIS_LLM_KEY='secret-test-key',
+        env=os.environ.copy(); env.update(ASPNETCORE_ENVIRONMENT='Development',Bookstore__DatabasePath=str(state),MIS_LLM_KEY='secret-test-key',
             MIS_LLM_ENDPOINT=f'http://127.0.0.1:{mock_port}/v1',MIS_LLM_MODEL='qwen3.8-27b',MIS_LLM_TIMEOUT_SECONDS='5')
         log=open(tmp/'server.log','w'); server=None
         def start():
@@ -247,6 +252,17 @@ def run(browser=False):
             run_response_selection(alice,Api(base),admin,MockModel,check)
             from sqlite_workflows import run as run_sqlite_workflows
             run_sqlite_workflows(base,Api,admin,check,state)
+            # Age a real receipt in the temporary database, then reload the snapshot.
+            expired=Api(base); expired.register('expired-refund@example.com')
+            paid=expired.call('POST','/api/orders',expired.purchase([(3,1)]),201)
+            stock=admin.call('GET','/api/books/3')['inventory']
+            stop()
+            with sqlite3.connect(state) as connection:
+                connection.execute('UPDATE Orders SET Date=? WHERE Id=?',('2020-01-01T00:00:00.0000000+00:00',paid['id']))
+            start()
+            response=expired.call('POST',f"/api/customers/me/orders/{paid['id']}/refund",dict(type='Return',reason='No longer needed'),409)
+            check('30-day return window' in response['error'] and admin.call('GET','/api/books/3')['inventory']==stock,
+                  'expired order rejects refunds without restocking')
             if browser:
                 from browser_checks import run_browser
                 run_browser(base,check)
@@ -260,6 +276,7 @@ def run(browser=False):
             check(not admin.call('GET','/api/orders') and Api(base).call('GET','/api/books/1')['inventory']==books[0]['inventory'],'authorized reset restores seeds and removes purchase/account/ledger data')
         finally:
             stop(); mock.shutdown(); log.close()
-            if original_hash is not None: check(hashlib.sha256(original.read_bytes()).hexdigest()==original_hash,'existing local state file was never modified by tests')
+            check(all((hashlib.sha256(path.read_bytes()).digest() if path.exists() else None)==digest
+                      for path,digest in original_hashes.items()),'existing SQLite database and legacy JSON were unchanged')
     print(str(len(CHECKS))+' integration checks passed.',flush=True)
 if __name__=='__main__': run('--browser' in sys.argv)

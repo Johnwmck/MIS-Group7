@@ -16,6 +16,9 @@ Check(PricingService.Price(b, PricingService.Best(b, offers, false, now)) == 9.0
 Check(PricingService.Price(b, PricingService.Best(b, offers, true, now)) == 8.04m, "best member offer does not stack");
 Check(PricingService.Best(b, offers, true, publicOffer.EndsAt) is null, "exclusive promotion end");
 Check(PricingService.Best(b, offers, true, publicOffer.StartsAt) == memberOffer, "inclusive promotion start");
+Check(PricingService.Balance([new RewardEntry(1, 1, "Earn", int.MaxValue, now),
+    new RewardEntry(1, 2, "Earn", 20, now)], 1) == (long)int.MaxValue + 20 &&
+    PricingService.MaxRedemption((long)int.MaxValue + 20, 5m) == 100, "large rewards balances aggregate without overflowing");
 Check(PricingService.MaxRedemption(199, 4.99m) == 0 && PricingService.MaxRedemption(199, 5) == 100 && PricingService.MaxRedemption(-20, 100) == 0, "rewards bounded to balance and merchandise in full blocks");
 Check(PricingService.Money((10.05m - 5m) * .10m) == .51m, "tax after redemption rounds once");
 string Event(object delta, string? finish = null) => "data: " + JsonSerializer.Serialize(new { choices = new[] { new { index = 0, delta, finish_reason = finish } } }) + "\n\n";

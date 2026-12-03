@@ -62,19 +62,58 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
                 conversation.RecommendationCount = tools.Intent.Count;
             }
             conversation.Focus = tools.Intent.Subject;
-            if (tools.Intent.Kind is not ("resolve" or "correct")) { conversation.Pending = null; conversation.PendingSeriesName = null; conversation.Candidates.Clear(); conversation.DeferredActions.Clear(); }
+            var followingCartHelp = conversation.CartInstructionsJustShown;
+            conversation.CartInstructionsJustShown = false;
+            var customerMessage = request.Messages[^1].Content;
+            if (tools.Intent.Kind == "unsupported_checkout" ||
+                tools.Intent.CanAdd && CartRequestLanguage.IsCheckoutCommand(customerMessage))
+            {
+                conversation.ClearPendingCart();
+                Trace("checkout_not_supported");
+                reply.Reply = "I can help with your cart. To place a demo order, open Checkout yourself. No payment was made and your cart is unchanged.";
+                reply.Continuation = contract.Write(conversation);
+                return reply;
+            }
+            if (tools.Intent.Kind == "acknowledge")
+            {
+                reply.Reply = conversation.Pending is null ? (followingCartHelp ? "You’re welcome. Your cart is unchanged." : "You’re welcome.") :
+                    conversation.PendingSeriesName is not null ? "Would you like only the missing books, or should I include extra copies?" :
+                    conversation.Pending.Position.HasValue ? "Which position on the list did you mean?" : "Which title did you mean?";
+                reply.Continuation = contract.Write(conversation);
+                return reply;
+            }
+            if (tools.Intent.Kind is not ("resolve" or "correct") || !tools.Intent.CanAdd) conversation.ClearPendingCart();
             Trace("transition", new { pending = conversation.Pending is not null, selected = conversation.SelectedBookId });
+            if (tools.Intent.Kind == "clarify_quantity" || tools.Intent.CanAdd && CartRequestLanguage.RequiresClarification(customerMessage))
+            {
+                conversation.ClearPendingCart();
+                Trace("quantity_clarification");
+                reply.Reply = "How many copies do you want to add? Please choose one whole number between 1 and 1,000. Your cart is unchanged.";
+                reply.Continuation = contract.Write(conversation);
+                return reply;
+            }
             if (tools.Intent.Kind == "cancel") {
                 reply.Reply = "I’ll leave your cart as it is.";
                 reply.Continuation = contract.Write(conversation); return reply;
             }
             if (tools.Intent.Topics.Contains("cart_help")) {
-                reply.Reply = "Open the collection and use Add to Cart on the books you want. You can also ask me to add the whole collection, then choose whether to include copies already in your cart. Your cart is unchanged.";
+                conversation.CartInstructionsJustShown = true;
+                reply.Reply = tools.Intent.Topics.Contains("series") || tools.Intent.Subject.Contains("collection", StringComparison.OrdinalIgnoreCase)
+                    ? "Open the collection and use Add to Cart on the books you want. You can also ask me to add the whole collection, then choose whether to include copies already in your cart. Your cart is unchanged."
+                    : "If you ask me to add a book, I’ll check its availability and the quantity you want, then report what was added. Your cart is unchanged.";
                 reply.Continuation = contract.Write(conversation); return reply;
             }
-            if (conversation.RecommendationUnresolved && tools.Intent.CanAdd && tools.Intent.Position.HasValue) {
+            if (conversation.RecommendationUnresolved && tools.Intent.CanAdd && tools.Intent.Position.HasValue && tools.Intent.ListBack is null) {
                 reply.Reply = unresolvedSelection;
                 reply.Continuation = contract.Write(conversation); return reply;
+            }
+            if (tools.Intent.PositionUnavailable)
+            {
+                reply.Reply = tools.Intent.ReferenceListSize == 0 ? "I don’t have a verified list for that position. Please name the book." :
+                    $"Only {tools.Intent.ReferenceListSize} books were displayed on that list. Which one did you mean?";
+                if (tools.Intent.CanAdd && tools.Intent.ReferenceListSize > 0) conversation.Pending = tools.Intent;
+                reply.Continuation = contract.Write(conversation);
+                return reply;
             }
             if (tools.Intent.CanAdd && tools.Intent.QuantityMode == "total") {
                 reply.Reply = "I can add copies. To set a final total, use the quantity control in your cart.";
@@ -148,13 +187,35 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
         { throw new ModelFailure("timeout", "The assistant timed out. No cart changes were applied. Please retry a shorter request.", 504); }
         catch (ModelFailure error) { Trace(error.Code); throw; }
         catch (JsonException error) { Trace("invalid_structure", new { field = error.Path is "$.quantity" or "$.constraints" or "$.topics" or "$.kind" or "$.quantityMode" ? error.Path : null, shape = error.Path is null ? "invalid_contract_or_call" : "invalid_field" }); throw new ModelFailure(stage == "semantic_validation" ? "interpretation_invalid" : "tool_arguments_invalid", "I could not safely interpret that request. No cart changes were applied. Please retry or clarify it."); }
-        if (facts.Count == 0 && tools.Intent.Kind == "recommend")
+        if (!facts.Any(f => f.Name == "search_books") && tools.Intent.Kind == "recommend" && reply.Books.Count == 0)
         {
             stage = "tool_execution";
             var search = tools.Execute("search_books", JsonSerializer.SerializeToElement(new { }));
             facts.Add(("search_books", search));
             reply.Books.AddRange(search.Books);
             Trace("recommendation_fallback", new { books = search.Books.Count });
+        }
+        if (facts.Count == 0 && !tools.Intent.CanAdd && tools.Intent.Topics.Contains("series"))
+        {
+            var subject = tools.Intent.Subject;
+            var series = tools.Execute("get_series", JsonSerializer.SerializeToElement(new { name = subject }));
+            if (series.Books.Count == 0 && conversation.LastDisplayedSeriesName is { } lastSeries)
+                series = tools.Execute("get_series", JsonSerializer.SerializeToElement(new { name = lastSeries }));
+            facts.Add(("get_series", series));
+            reply.Books.AddRange(series.Books);
+            Trace("series_lookup_fallback", new { books = series.Books.Count });
+        }
+        if (facts.Count == 0 && !tools.Intent.CanAdd &&
+            tools.Intent.Topics.Any(t => t is "returns" or "payment" or "tax_rewards" or "membership" or "favorites" or "promotions" or "balance"))
+        {
+            facts.Add(("store_information", tools.Execute("store_information", JsonSerializer.SerializeToElement(new { }))));
+        }
+        if (facts.Count == 0 && tools.Intent.CanAdd && tools.Intent.Position is not null && tools.Intent.BookId is int resolvedId)
+        {
+            var resolved = tools.Execute("add_to_cart", JsonSerializer.SerializeToElement(new { book_id = resolvedId }));
+            facts.Add(("add_to_cart", resolved));
+            reply.Books.AddRange(resolved.Books);
+            if (resolved.Action is { } action) reply.Actions.Add(action);
         }
         var tentativeBook = false;
         if (facts.Count == 0 && !tools.Intent.CanAdd && tools.Intent.Topics.Count > 0 &&
@@ -184,8 +245,7 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
         if (string.IsNullOrWhiteSpace(reply.Reply)) reply.Reply = reply.Books.Count > 0 ? "Here are matching catalog books." : "Please clarify the title or store question so I can help.";
         if (tools.Intent.Kind == "recommend")
         {
-            var previousIds = conversation.Displayed.Select(b => b.Id);
-            conversation.RecommendationUnresolved = reply.Books.Count == 0 || !reply.Books.Select(b => b.Id).Except(previousIds).Any();
+            conversation.RecommendationUnresolved = reply.Books.Count == 0;
             if (conversation.RecommendationUnresolved)
                 reply.Reply = "I couldn’t verify a new list for those constraints. Which constraint would you like to relax?";
         }
@@ -205,7 +265,17 @@ public sealed class AssistantService(MisModelClient model, AssistantTools tools,
             reply.Actions.RemoveAll(a => a.Type == "addToCart");
             conversation.Pending = tools.Intent;
         } else if (reply.Actions.Any(a => a.Type == "addToCart") || !tools.Intent.CanAdd || reply.Notes.Count > 0) conversation.Pending = null;
-        if (reply.Books.Count > 0) conversation.Displayed = reply.Books;
+        if (reply.Actions.Any(a => a.Type == "addToCart"))
+        {
+            var addedIds = reply.Actions.Where(a => a.Type == "addToCart").Select(a => a.BookId).ToHashSet();
+            reply.Books.RemoveAll(b => !addedIds.Contains(b.Id));
+        }
+        if (reply.Books.Count > 0)
+        {
+            if (conversation.Displayed.Count > 0 && !conversation.Displayed.Select(b => b.Id).SequenceEqual(reply.Books.Select(b => b.Id)))
+                conversation.EarlierLists = [conversation.Displayed, .. conversation.EarlierLists.Take(1)];
+            conversation.Displayed = reply.Books;
+        }
         if (tools.Intent.Kind == "recommend" && reply.Books.Count > 0)
             conversation.FirstRecommendation ??= reply.Books[0];
         var proposedBooks = reply.Actions.Where(a => a.Type == "addToCart").Select(a => a.BookId).Distinct().ToList();

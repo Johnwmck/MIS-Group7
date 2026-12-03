@@ -93,5 +93,63 @@ def run_browser(base, check):
         admin.screenshot(path=str(artifacts/'admin-promotions.png'),full_page=False)
         csv=admin.evaluate('async () => buildOrderCsv(await loadOrdersFromApi())')
         check('Points Earned' in csv and 'Rewards Discount' in csv and 'Browser Reader' in csv,'CSV export includes real account purchase and rewards snapshots')
+        go('account.html')
+        orders=context.request.get(base+'/api/customers/me/orders').json()
+        check(len(orders)==2,'browser account has two purchases eligible for refund')
+        page.evaluate("""() => {
+            accountOrders = accountOrders.map(order => ({...order, date: '2020-01-01T00:00:00Z'}));
+            renderOrders();
+        }""")
+        expect(page.locator('#accountOrderList')).to_contain_text('return window closed')
+        expect(page.locator('.account-order').get_by_role('button',name=re.compile(r"^Return order #\d+$"))).to_have_count(0)
+        go('account.html')
+        expect(page.locator('.account-order').get_by_role('button',name=re.compile(r"^Return order #\d+$"))).to_have_count(2)
+        check(True, 'expired order UI explains ineligibility instead of opening a refund form')
+        for order, action, kind in [(orders[0],'Cancel Order','Cancellation'),(orders[1],'Return Order','Return')]:
+            before={item['bookId']:context.request.get(base+f"/api/books/{item['bookId']}").json()['inventory'] for item in order['items']}
+            before_points=context.request.get(base+'/api/customers/me/rewards').json()['balance']
+            card=page.locator('.account-order').filter(has_text=f"Order #{order['id']}")
+            card.get_by_role('button',name=f"{action.split()[0]} order #{order['id']}").click()
+            modal=page.locator('#refundModal')
+            expect(modal).to_be_visible()
+            expect(modal.locator('#refundModalTitle')).to_have_text(f"{action} #{order['id']}")
+            expect(modal.locator('#refundSummary')).to_contain_text(f"${order['total']:.2f}")
+            expect(modal.locator('#refundItems')).to_contain_text(order['items'][0]['title'])
+            modal.locator('#refundReasonSelect').select_option('Other')
+            modal.locator('#refundSubmitButton').click()
+            expect(modal.locator('#refundError')).to_contain_text('Describe your reason')
+            modal.locator('#refundCommentsInput').fill('Isolated browser verification')
+            modal.locator('#refundSubmitButton').click()
+            expect(modal).to_be_hidden()
+            expect(page.locator('#accountOrderList')).to_contain_text('Total refunded')
+            expect(card.get_by_role('button',name=f"{action.split()[0]} order #{order['id']}")).to_have_count(0)
+            updated=next(o for o in context.request.get(base+'/api/customers/me/orders').json() if o['id']==order['id'])
+            check(updated['refund']['type']==kind and updated['refund']['total']==order['total'] and
+                  all(context.request.get(base+f"/api/books/{i['bookId']}").json()['inventory']==before[i['bookId']]+i['quantity'] for i in order['items']) and
+                  context.request.get(base+'/api/customers/me/rewards').json()['balance']==before_points-order['pointsEarned']+order['pointsRedeemed'],
+                  f'browser {action} shows correct receipt and adjusts inventory and rewards')
+            duplicate=context.request.post(base+f"/api/customers/me/orders/{order['id']}/refund",data=dict(type=kind,reason='No longer needed'))
+            check(duplicate.status==409,'already refunded order rejects a duplicate request')
+        shopper=browser.new_context()
+        guest=shopper.new_page()
+        guest.on('pageerror',lambda error:errors.append(str(error)))
+        guest.goto(base+'/book.html?id=3',wait_until='domcontentloaded')
+        expect(guest.locator('#bookTitle')).to_be_visible()
+        guest.get_by_role('button',name='Add to Cart',exact=True).click()
+        guest.wait_for_function('getCartItemCount(loadCartFromStorage()) === 1')
+        guest.goto(base+'/book.html?id=4',wait_until='domcontentloaded')
+        guest.get_by_role('button',name='Buy Now',exact=True).click()
+        guest.wait_for_url('**/checkout.html')
+        expect(guest.locator('#placeOrderButton')).to_be_enabled()
+        for field,value in [('customerName','Guest Demo'),('customerEmail','buy-now@example.com'),
+                            ('cardNameInput','Guest Demo'),('cardNumberInput','1234567890123456'),('cardCvvInput','123')]:
+            guest.locator('#'+field).fill(value)
+        guest.locator('#cardMonthSelect').select_option('12')
+        guest.locator('#cardYearSelect').select_option(str(time.localtime().tm_year+1))
+        guest.locator('#placeOrderButton').click()
+        expect(guest.locator('#orderConfirmation')).to_be_visible()
+        check(guest.evaluate('loadCartFromStorage()')==[dict(bookId=3,quantity=1)],
+              'guest Buy Now commits separately and preserves an unrelated cart selection')
+        shopper.close()
         check(not errors,'browser pages have no uncaught JavaScript errors: '+str(errors))
         staff.close();context.close();browser.close()
