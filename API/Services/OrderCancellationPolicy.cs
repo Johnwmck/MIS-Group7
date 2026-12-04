@@ -18,7 +18,7 @@ public static class OrderCancellationPolicy
     public static readonly IReadOnlyList<string> Reasons = new[]
     {
         "Ordered by mistake", "No longer needed", "Found a better price",
-        "Shipping takes too long", OtherReason
+        OtherReason
     };
 
     // What an accepted cancellation gives back.

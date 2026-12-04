@@ -11,7 +11,7 @@ const CANCELLATION_WINDOW_DAYS = 7;
 const OTHER_CANCEL_REASON = 'Other';
 const CANCEL_REASONS = [
     'Ordered by mistake', 'No longer needed', 'Found a better price',
-    'Shipping takes too long', OTHER_CANCEL_REASON
+    OTHER_CANCEL_REASON
 ];
 
 // --- Page DOM references ---
