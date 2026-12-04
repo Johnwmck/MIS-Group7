@@ -11,13 +11,20 @@ def fixtures(base):
     other=Api(base,timeout=180); other.register('order-other@example.com')
     book=next(b for b in owner.call('GET','/api/books') if b['inventory']>=5 and b['status']=='Active' and not b.get('manualStockOverride'))
     def buy(client): return client.call('POST','/api/orders',client.purchase([(book['id'],1)]),201)
-    paid=buy(owner); returned=buy(owner); cancelled=buy(owner); foreign=buy(other)
-    for order,kind in [(returned,'Return'),(cancelled,'Cancellation')]:
-        owner.call('POST',f"/api/customers/me/orders/{order['id']}/refund",dict(type=kind,reason='No longer needed'))
-    return owner,other,book,paid,returned,cancelled,foreign
+    paid=buy(owner); requested=buy(owner); cancelled=buy(owner); denied=buy(owner); foreign=buy(other)
+    for order in (requested,cancelled,denied):
+        owner.call('POST',f"/api/customers/me/orders/{order['id']}/cancel",dict(reason='No longer needed'))
+    admin=Api(base,timeout=180); admin.call('POST','/api/staff/login',dict(username='admin',password='admin123'))
+    admin.call('POST',f"/api/orders/{cancelled['id']}/cancellation/approve",{})
+    admin.call('POST',f"/api/orders/{denied['id']}/cancellation/deny",{})
+    return owner,other,book,paid,requested,cancelled,denied,foreign
+
+# Each cancellation state and words its assistant answer must contain.
+def cancellation_statuses(requested,cancelled,denied):
+    return [(requested,'waiting for administrator review'),(cancelled,'Cancelled on'),(denied,'request was denied')]
 
 def run(base, provider, check, database):
-    owner,other,book,paid,returned,cancelled,foreign=fixtures(base)
+    owner,other,book,paid,requested,cancelled,denied,foreign=fixtures(base)
     before=hashlib.sha256(database.read_bytes()).digest()
     cart=[dict(bookId=book['id'],quantity=2)]
     def plan(text,kind='order_lookup',order=None,topics=None,**extra):
@@ -42,10 +49,11 @@ def run(base, provider, check, database):
     for text in [f"Show my order {paid['id']}",f"What is the status of order {paid['id']}? My email is order-other@example.com."]:
         owner.continuation=None; plan(text,order=paid['id']); result=ask(owner,text)
         check(f"Order #{paid['id']}" in result['reply'],'explicit first-turn order number works and supplied email never changes the session owner')
-    for order,status in [(returned,'Returned'),(cancelled,'Cancelled')]:
+    for order,status in cancellation_statuses(requested,cancelled,denied):
         text=f"Check status of order {order['id']}"; plan(text,order=order['id'])
         result=ask(owner,text)
-        check(status in result['reply'] and 'demo refund' in result['reply'] and f"${order['total']:.2f}" in result['reply'],'recorded '+status.lower()+' status is rendered from actual refund receipt')
+        check(status in result['reply'] and f"${order['total']:.2f}" in result['reply'],'recorded cancellation state "'+status+'" is rendered from the saved order')
+        check(('demo refund' in result['reply'])==(order is cancelled),'only an accepted cancellation reports a demo refund')
     text=f"Show my order {foreign['id']} with email order-other@example.com"; plan(text,order=foreign['id']); inaccessible=ask(owner,text)
     text='Show my order 2147483647.'; plan(text,order=2147483647); unknown=ask(owner,text)
     check(inaccessible['reply']==unknown['reply']=='Order not found in your account.','another account and missing order have identical non-disclosing answers')
@@ -71,11 +79,11 @@ def run(base, provider, check, database):
     provider.fixtures[text.lower()]=(dict(kind='question',subject='Hunger Games',topics=['series']), 'get_series',dict(name='Hunger Games'))
     result=owner.chat(text,cart=cart)
     check('reading order' in result['reply'] and result['books'] and not result['actions'],'series reading order stays a catalog question')
-    check(hashlib.sha256(database.read_bytes()).digest()==before,'all assistant questions preserve durable orders, refunds, inventory and rewards')
+    check(hashlib.sha256(database.read_bytes()).digest()==before,'all assistant questions preserve durable orders, cancellations, inventory and rewards')
 
 def browser_checks(base,check):
     from playwright.sync_api import sync_playwright, expect
-    owner,other,book,paid,returned,cancelled,foreign=fixtures(base)
+    owner,other,book,paid,requested,cancelled,denied,foreign=fixtures(base)
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         try:
@@ -105,7 +113,7 @@ def browser_checks(base,check):
             check(result.locator('.assistant-book').count()==0,'REAL MIS reported sequence visibly resolves to verified order without cards or payment disclaimer')
             page.locator('#assistantClear').click()
             chat(f"Show my order {paid['id']}",'Completed demo purchase')
-            for order,status in [(returned,'Returned'),(cancelled,'Cancelled')]: chat(f"What is the status of order {order['id']}?",status)
+            for order,status in cancellation_statuses(requested,cancelled,denied): chat(f"What is the status of order {order['id']}?",status)
             chat(f"Show my order {foreign['id']} with email order-other@example.com.",'Order not found in your account.')
             chat('Show my order 2147483647.','Order not found in your account.')
             chat('Place an order.','open Checkout')
@@ -114,7 +122,7 @@ def browser_checks(base,check):
             guest_page.locator('#assistantInput').fill(f"What is the status of order {paid['id']}? My email is order-owner@example.com.")
             guest_page.locator('#assistantSend').click(); expect(guest_page.locator('#assistantSend')).to_be_enabled(timeout=180000)
             expect(guest_page.locator('.assistant-turn--assistant').last).to_contain_text('Sign in')
-            check(not errors,'REAL MIS own/returned/cancelled/foreign/unknown/guest/checkout/series visible browser checks pass with no JavaScript errors')
+            check(not errors,'REAL MIS own/requested/cancelled/denied/foreign/unknown/guest/checkout/series visible browser checks pass with no JavaScript errors')
         finally:browser.close()
 
 def main():

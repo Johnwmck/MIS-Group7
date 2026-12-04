@@ -35,8 +35,8 @@ static class SqliteChecks
         using (var store = Open("fresh"))
         {
             check(store.Books.Count == 573 && store.Staff.Count == 2 && store.Promotions.Count == 2, "fresh SQLite startup seeds catalog, staff and offers");
-            check(Scalar("fresh", "PRAGMA user_version") == 1 && Scalar("fresh", "SELECT count(*) FROM StoreMetadata") == 1, "schema and initialization versions are durable");
-            check(Scalar("fresh", "SELECT count(*) FROM sqlite_master WHERE type='table'") == 13, "runtime uses thirteen relational tables");
+            check(Scalar("fresh", "PRAGMA user_version") == 3 && Scalar("fresh", "SELECT count(*) FROM StoreMetadata") == 1, "schema and initialization versions are durable");
+            check(Scalar("fresh", "SELECT count(*) FROM sqlite_master WHERE type='table'") == 14, "runtime uses fourteen relational tables");
             Reject("second store cannot own the same database", () => { using var second = Open("fresh"); });
             // A real constraint/trigger failure after deletes and preceding inserts.
             var before = store.CreateSnapshot();
@@ -127,11 +127,14 @@ static class SqliteChecks
             RequestKey = Guid.NewGuid(), RequestFingerprint = "exact-fingerprint", PaymentMethod = "Visa ending in 0042",
             Items = [new OrderItem { BookId = 9998, Title = "Deleted catalog title", Price = 15.25m, RegularPrice = 20m, PromotionName = "Historical offer", Quantity = 2 }],
             RewardDiscount = 5m, PromotionSavings = 9.50m, PointsRedeemed = 100, PointsEarned = 25, Subtotal = 25.50m, Tax = 2.55m, TaxRate = .10m, Total = 28.05m,
-            Refund = new OrderRefund { Type = "Return", Reason = "No longer needed", Date = now.AddTicks(1), Subtotal = 25.50m, Tax = 2.55m, Total = 28.05m } });
+            Cancellation = new OrderCancellation { Status = "Approved", Reason = "No longer needed", Comments = "Changed my mind",
+                RequestedAt = now.AddTicks(1), DecidedAt = now.AddTicks(2), DecidedBy = "Demo Administrator",
+                Items = [new CancelledItem { BookId = 9998, Quantity = 2 }],
+                RefundSubtotal = 25.50m, RefundTax = 2.55m, RefundTotal = 28.05m, PointsReversed = 25, PointsRestored = 100 } });
         rich.Rewards = [new(7, 2, "Earn", 25, now), new(7, 2, "Redeem", -100, now), new(7, 2, "RefundEarn", -25, now.AddTicks(1)), new(7, 2, "RefundRedeem", 100, now.AddTicks(1))];
         SavedStateValidation.Validate(rich);
         File.WriteAllText(Legacy("v2"), JsonSerializer.Serialize(rich, json));
-        using (var store = Open("v2", true)) check(Equal(rich, store.CreateSnapshot()), "complete v2 import verifies all values, hashes, stamps, snapshots, refunds, rewards, revisions, counters and ordered links");
+        using (var store = Open("v2", true)) check(Equal(rich, store.CreateSnapshot()), "complete v2 import verifies all values, hashes, stamps, snapshots, cancellations, rewards, revisions, counters and ordered links");
         using (var store = Open("v2")) check(Equal(rich, store.CreateSnapshot()), "complete relational state round-trips after restart");
         check(Scalar("v2", "SELECT TotalCents FROM Orders WHERE Id=2") == 2805 && Scalar("v2", "SELECT count(*) FROM Favorites") == 3, "SQL stores exact cents and preserves dangling favorite IDs");
         Reject("foreign keys enforce child order ownership", () => Sql("v2", "INSERT INTO OrderItems(Position,OrderId,BookId,Title,PriceCents,Quantity) VALUES(0,999,1,'orphan',100,1);"));

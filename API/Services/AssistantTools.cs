@@ -470,12 +470,24 @@ public sealed class AssistantTools
 
     public static string DescribeOrderStatus(Order order)
     {
-        if (order.Refund is { } refund)
+        static string Day(DateTimeOffset date) => date.ToString("MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture);
+        static string Dollars(decimal amount) => "$" + amount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+        if (order.Cancellation is not { } cancellation) return "Completed demo purchase; no shipping or payment processing.";
+
+        var whole = OrderCancellationPolicy.IsWholeOrder(order, cancellation.Items);
+        var books = string.Join(", ", cancellation.Items.Select(item =>
+            $"{item.Quantity} × {order.Items.FirstOrDefault(line => line.BookId == item.BookId)?.Title ?? "book"}"));
+        return cancellation switch
         {
-            var done = refund.Type == OrderRefundPolicy.Return ? "Returned" : "Cancelled";
-            return $"{done} on {refund.Date.ToString("MMMM d, yyyy", System.Globalization.CultureInfo.InvariantCulture)}; ${refund.Total.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} recorded as a demo refund.";
-        }
-        return "Completed demo purchase; no shipping or payment processing.";
+            { Status: OrderCancellationPolicy.Approved, DecidedAt: { } decided } => whole
+                ? $"Cancelled on {Day(decided)}; {Dollars(cancellation.RefundTotal)} recorded as a demo refund."
+                : $"Partially cancelled on {Day(decided)} ({books}); {Dollars(cancellation.RefundTotal)} recorded as a demo refund. The other books remain a completed demo purchase.",
+            { Status: OrderCancellationPolicy.Pending } =>
+                $"Completed demo purchase; cancellation of {(whole ? "the whole order" : books)} requested on {Day(cancellation.RequestedAt)} and waiting for administrator review.",
+            { Status: OrderCancellationPolicy.Denied, DecidedAt: { } decided } =>
+                $"Completed demo purchase; the cancellation request was denied on {Day(decided)}.",
+            _ => "Completed demo purchase; no shipping or payment processing."
+        };
     }
 
     // Case-insensitive word matching with a simple score: title and author hits

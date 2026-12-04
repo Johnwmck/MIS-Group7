@@ -113,7 +113,8 @@ provider substitute, not the university service.
 ## Accounts and demo purchases
 
 Register a customer from **Sign up**. Customer favorites, orders, and rewards are
-stored by the server. Guest favorites merge on sign-in. Carts remain in the browser
+stored by the server. Only logged-in customers can save or view favorites; guests and
+staff see no hearts or Favorites link, and the Favorites page sends them to log in. Carts remain in the browser
 across account changes. Guest purchases do not become account orders merely because
 registration later uses the same email.
 
@@ -143,7 +144,7 @@ sign back into the original account. Guest recovery after an identity change nee
 staff review before another purchase. Invalid selections do not erase pending
 purchase recovery data.
 
-### Prices, rewards, and returns
+### Prices, rewards, and cancellations
 
 - The best eligible public/member percentage discount applies; offers do not stack.
   Promotion starts are inclusive and ends exclusive. Admin-entered dates use local
@@ -153,10 +154,22 @@ purchase recovery data.
   tax. Redeem 100 existing points for $5 in whole blocks, limited by merchandise
   subtotal and balance. New earnings cannot pay for the same order.
 - Sales tax is 10% after discounts and rewards. The server calculates all totals.
-- Signed-in customers can request whole-order demo returns/cancellations within
-  30 days. Inventory and rewards reverse once. Spent earnings can leave a negative
-  balance after reversal; future earnings offset it. There are no guest returns,
-  exchanges, real refunds, shipment tracking, or email delivery.
+- Returns are not offered. Signed-in customers can ask to cancel the whole order, or
+  only some books and copies, within 7 days of purchase from **My Account**, choosing a
+  reason (comments are required for "Other"). The form previews the refund. One request
+  per order. The request waits in **Admin → Order History** (Cancel Requests filter; the
+  tab shows how many are waiting) until an Admin accepts or denies it. Accepting
+  restocks only the cancelled copies and adjusts points once; denying leaves the order
+  unchanged. Spent earnings can leave a negative balance after reversal; future
+  earnings offset it.
+- A partial cancellation refunds the difference between what was charged and what the
+  kept books cost on their own: same unit prices, redeemed rewards applied to the kept
+  books first (up to their value), and 10% tax recalculated. Earned points shrink to
+  match the kept subtotal; whole $5 reward blocks no longer used come back as points.
+- Each accepted cancellation (whole or partial) adds to the customer's cancellation
+  tally. Only Admins see it, beside each of that customer's orders in the Admin portal.
+- There are no guest cancellations, exchanges, real refunds, shipment tracking, or
+  email delivery.
 
 Catalog editors accept prices from $0 to $1,000,000 with up to two decimal places.
 Checkout retains its $1,000,000 merchandise limit. Historical amounts remain stored
@@ -303,13 +316,13 @@ python3 -m venv /tmp/team7-browser-checks
 On Windows, use a temporary virtual environment and its `Scripts/python.exe` and
 `Scripts/pip.exe`. Playwright Chromium is the default. Alternatively set
 `PLAYWRIGHT_CHANNEL=chrome` or `PLAYWRIGHT_EXECUTABLE_PATH` to an installed browser.
-Tests cover pricing, persistence, ownership, refunds, simulated-provider transport,
+Tests cover pricing, persistence, ownership, cancellation requests and Admin decisions, simulated-provider transport,
 checkout recovery, browser flows, cart races, cancellation, and storage failures.
 They use isolated SQLite databases and verify that the existing store database and legacy JSON are unchanged.
 Core checks cover full legacy import fidelity, real SQLite rollback failures, schema
 rejection, interrupted initialization, empty stores, locking, and backup/restore.
 HTTP checks also cover concurrent last-copy purchases, retries after restart, and
-historical receipts/refunds after catalog deletion. Screenshots
+historical receipts/cancellations after catalog deletion. Screenshots
 go to ignored `.test-artifacts/`. Test output gives current counts; passing simulated
 checks does not establish live MIS access.
 
@@ -322,7 +335,7 @@ print credentials, or change the normal store. Live calls require provider acces
 
 Order-status questions use the authenticated customer's saved orders. Without an
 order number the assistant asks for one; supplying an email never grants access.
-Replies show the recorded date, total and completed/returned/cancelled demo status,
+Replies show the recorded date, total and completed/cancellation-requested/cancelled/denied demo status,
 with a My Account button. They do not imply shipment tracking or process purchases.
 `python3 tests/order_status_checks.py --live-browser` verifies the reported two-turn
 lookup and related cases in the visible browser using normal private MIS configuration

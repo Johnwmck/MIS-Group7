@@ -43,8 +43,65 @@ public class OrdersController : ControllerBase
     [HttpGet("best-sellers")]
     public IActionResult BestSellers()
     {
-        lock(store.SyncRoot) return Ok(store.Orders.Where(o => o.Refund is null).SelectMany(o => o.Items)
-            .GroupBy(i => i.BookId).Select(g => new { bookId = g.Key, quantity = g.Sum(i => (long)i.Quantity) }).ToList());
+        // Cancelled copies are not sales; pending and denied requests still are.
+        lock(store.SyncRoot) return Ok(store.Orders
+            .SelectMany(o => o.Items.Select(i => (i.BookId, Quantity: (long)i.Quantity - o.CancelledQuantity(i.BookId))))
+            .Where(i => i.Quantity > 0)
+            .GroupBy(i => i.BookId).Select(g => new { bookId = g.Key, quantity = g.Sum(i => i.Quantity) }).ToList());
+    }
+
+    // --- Cancellation decisions (Admin portal) ---
+
+    // Accepting cancels the requested books: those copies go back into stock and
+    // the points worked out with the request are reversed and restored. The
+    // order counts toward the customer's cancellation tally. Nothing is deleted.
+    [HttpPost("{id:int}/cancellation/approve"), Authorize(Roles = "Admin")]
+    public ActionResult<Order> ApproveCancellation(int id) => DecideCancellation(id, OrderCancellationPolicy.Approved);
+
+    // Denying keeps the order as a completed sale.
+    [HttpPost("{id:int}/cancellation/deny"), Authorize(Roles = "Admin")]
+    public ActionResult<Order> DenyCancellation(int id) => DecideCancellation(id, OrderCancellationPolicy.Denied);
+
+    private ActionResult<Order> DecideCancellation(int id, string decision)
+    {
+        lock (store.SyncRoot)
+        {
+            var admin = StoreSession.Staff(User, store);
+            if (admin is null) return Unauthorized(new { error = "Your session has ended. Please log in again." });
+
+            var candidate = store.CreateSnapshot();
+            var order = candidate.Orders.Find(order => order.Id == id);
+            if (order is null) return NotFound(new { error = "Order not found." });
+            if (order.Cancellation is not { Status: OrderCancellationPolicy.Pending } request)
+                return Conflict(new { error = $"Order #{id} has no cancellation request waiting for review. Refresh to see its current status." });
+
+            var now = DateTimeOffset.UtcNow;
+            if (decision == OrderCancellationPolicy.Approved)
+            {
+                // Only the cancelled copies; books deleted from the catalog since the sale are skipped.
+                foreach (var item in request.Items)
+                {
+                    var book = candidate.Books.Find(book => book.Id == item.BookId);
+                    if (book is null) continue;
+                    if (book.Inventory > int.MaxValue - item.Quantity)
+                        return Conflict(new { error = $"{book.Title} cannot be restocked." });
+
+                    book.Inventory += item.Quantity;
+                    // Staff views opened before the cancellation must refresh before editing.
+                    book.Revision = Guid.NewGuid();
+                }
+                // Member orders reverse their reward ledger entries for the cancelled part.
+                if (order.RequestKey.HasValue && order.CustomerId is int customerId)
+                {
+                    candidate.Rewards.Add(new(customerId, order.Id, "RefundEarn", -request.PointsReversed, now));
+                    candidate.Rewards.Add(new(customerId, order.Id, "RefundRedeem", request.PointsRestored, now));
+                }
+            }
+
+            order.Cancellation = OrderCancellationPolicy.Decide(request, decision, admin.Name, now);
+            store.Commit(candidate);
+            return Ok(order);
+        }
     }
 
     [HttpPost("quote")]

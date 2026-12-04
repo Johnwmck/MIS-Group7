@@ -182,8 +182,8 @@ def run(browser=False):
             check(ids==[order['id']]*4 and alice.call('GET','/api/books/1')['inventory']==after_stock,'concurrent checkout retries do not repeat stock deduction')
             rewards=alice.call('GET','/api/customers/me/rewards'); check(len(rewards['history'])==2 and rewards['balance']==order['pointsEarned'],'ledger has one award and redemption per order')
             bob.call('GET','/api/orders/'+str(order['id']),status=404)
-            bob.call('POST','/api/customers/me/orders/'+str(order['id'])+'/refund',dict(type='Return',reason='No longer needed'),404)
-            check(bob.call('GET','/api/customers/me/orders')==[],'orders and refunds enforce authenticated ownership')
+            bob.call('POST','/api/customers/me/orders/'+str(order['id'])+'/cancel',dict(reason='No longer needed'),404)
+            check(bob.call('GET','/api/customers/me/orders')==[],'orders and cancellation requests enforce authenticated ownership')
             redemption=alice.purchase([(2,2)],100); second=alice.call('POST','/api/orders',redemption,201)
             check(second['rewardDiscount']==5 and second['pointsRedeemed']==100 and second['pointsEarned']==int(second['subtotal']),'later purchase redeems existing points before tax')
             check(second['total']==round(second['subtotal']+second['tax'],2),'discounted total remains cent-exact')
@@ -239,9 +239,70 @@ def run(browser=False):
             check(alice.call('GET','/api/books/1')['inventory']==before_inventory,'inventory survives restart')
             check(alice.call('POST','/api/orders',request)['id']==order['id'] and alice.call('GET','/api/books/1')['inventory']==before_inventory,'same checkout key after restart returns original receipt without a second sale')
             historical=alice.call('GET','/api/orders/'+str(order['id'])); check(historical['total']==order['total'] and historical['items']==order['items'],'historical order price snapshots remain unchanged')
-            refunded=alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/refund',dict(type='Return',reason='No longer needed'))
-            check(refunded['refund']['total']==second['total'] and len(alice.call('GET','/api/customers/me/rewards')['history'])==8,'prototype refunds reverse earned and redeemed points atomically')
-            alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/refund',dict(type='Return',reason='No longer needed'),409)
+            # Cancellation is a request; only an Admin's acceptance restocks and reverses points.
+            alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/cancel',dict(reason='Other'),400)
+            requested=alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/cancel',dict(reason='Found a better price',comments='  Saw it cheaper  '))
+            stock_before=admin.call('GET','/api/books/2')['inventory']
+            check(requested['cancellation']['status']=='Pending' and requested['cancellation']['comments']=='Saw it cheaper' and
+                  requested['cancellation']['decidedAt'] is None and len(alice.call('GET','/api/customers/me/rewards')['history'])==6,
+                  'customer cancellation request records a reason and changes nothing until reviewed')
+            alice.call('POST','/api/customers/me/orders/'+str(second['id'])+'/cancel',dict(reason='No longer needed'),409)
+            employee.call('POST','/api/orders/'+str(second['id'])+'/cancellation/approve',{},403)
+            alice.call('POST','/api/orders/'+str(second['id'])+'/cancellation/approve',{},403)
+            check(True,'only Admins can decide cancellation requests')
+            approved=admin.call('POST','/api/orders/'+str(second['id'])+'/cancellation/approve',{})
+            check(approved['cancellation']['status']=='Approved' and approved['cancellation']['decidedBy']=='Demo Administrator' and
+                  admin.call('GET','/api/books/2')['inventory']==stock_before+2 and len(alice.call('GET','/api/customers/me/rewards')['history'])==8,
+                  'accepted cancellation restocks books and reverses earned and redeemed points atomically')
+            admin.call('POST','/api/orders/'+str(second['id'])+'/cancellation/deny',{},409)
+            denied_request=alice.call('POST','/api/customers/me/orders/'+str(order['id'])+'/cancel',dict(reason='Ordered by mistake'))
+            stock_before=admin.call('GET','/api/books/1')['inventory']
+            denied=admin.call('POST','/api/orders/'+str(order['id'])+'/cancellation/deny',{})
+            check(denied_request['cancellation']['status']=='Pending' and denied['cancellation']['status']=='Denied' and
+                  admin.call('GET','/api/books/1')['inventory']==stock_before and len(alice.call('GET','/api/customers/me/rewards')['history'])==8,
+                  'denied cancellation keeps the order, stock and points unchanged')
+            alice.call('POST','/api/customers/me/orders/'+str(order['id'])+'/cancel',dict(reason='No longer needed'),409)
+            tally=sum(1 for o in admin.call('GET','/api/orders') if o['customerId']==a['id'] and (o.get('cancellation') or {}).get('status')=='Approved')
+            check(tally==1,'customer cancellation tally counts accepted cancellations only')
+            # Partial cancellation: the customer pays for what they keep. Expected
+            # values are worked out independently here with exact decimals.
+            from decimal import Decimal, ROUND_HALF_UP, ROUND_FLOOR
+            def dec(value): return Decimal(str(value))
+            def cents(value): return value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            def expected_refund(o, chosen):
+                kept=sum(dec(i['price'])*(i['quantity']-chosen.get(i['bookId'],0)) for i in o['items'])
+                discount=dec(o['rewardDiscount']); kept_discount=min(discount,kept)
+                kept_subtotal=cents(kept-kept_discount); kept_tax=cents(kept_subtotal*dec(o['taxRate']))
+                kept_earned=0 if o['pointsEarned']==0 else min(o['pointsEarned'],int(kept_subtotal.to_integral_value(ROUND_FLOOR)))
+                restored=min(o['pointsRedeemed'],int(((discount-kept_discount)/5).to_integral_value(ROUND_FLOOR))*100)
+                return dict(refundSubtotal=dec(o['subtotal'])-kept_subtotal,refundTax=dec(o['tax'])-kept_tax,
+                    refundTotal=dec(o['total'])-kept_subtotal-kept_tax,pointsReversed=o['pointsEarned']-kept_earned,pointsRestored=restored)
+            for book_id in (9,10):
+                b=admin.call('GET',f'/api/books/{book_id}'); b['inventory']=max(b['inventory'],10); admin.call('PUT',f'/api/books/{book_id}',b)
+            partial=alice.call('POST','/api/orders',alice.purchase([(9,2),(10,1)],100),201)
+            check(partial['pointsRedeemed']==100,'partial-cancellation fixture redeems rewards')
+            base_path='/api/customers/me/orders/'+str(partial['id'])+'/cancel'
+            for bad in ([],[dict(bookId=9,quantity=3)],[dict(bookId=9,quantity=0)],[dict(bookId=999,quantity=1)],[dict(bookId=9,quantity=1),dict(bookId=9,quantity=1)]):
+                alice.call('POST',base_path,dict(items=bad,reason='No longer needed'),400)
+            check(alice.call('GET','/api/customers/me/orders')[0].get('cancellation') is None,'invalid book selections are rejected without saving a request')
+            requested=alice.call('POST',base_path,dict(items=[dict(bookId=9,quantity=1)],reason='Ordered by mistake'))['cancellation']
+            want=expected_refund(partial,{9:1})
+            check(requested['items']==[dict(bookId=9,quantity=1)] and all(dec(requested[k])==v for k,v in want.items()) and want['refundTotal']>0,
+                  'partial request saves the chosen copies and the pay-for-what-you-keep refund')
+            stock={book_id:admin.call('GET',f'/api/books/{book_id}')['inventory'] for book_id in (9,10)}
+            before=alice.call('GET','/api/customers/me/rewards')
+            admin.call('POST','/api/orders/'+str(partial['id'])+'/cancellation/approve',{})
+            after=alice.call('GET','/api/customers/me/rewards')
+            check(admin.call('GET','/api/books/9')['inventory']==stock[9]+1 and admin.call('GET','/api/books/10')['inventory']==stock[10],
+                  'accepted partial cancellation restocks only the cancelled copies')
+            check(after['balance']==before['balance']-want['pointsReversed']+want['pointsRestored'] and len(after['history'])==len(before['history'])+2,
+                  'accepted partial cancellation reverses and restores only the calculated points')
+            whole=alice.call('POST','/api/orders',alice.purchase([(9,1),(10,1)]),201)
+            full=alice.call('POST','/api/customers/me/orders/'+str(whole['id'])+'/cancel',
+                dict(items=[dict(bookId=9,quantity=1),dict(bookId=10,quantity=1)],reason='No longer needed'))['cancellation']
+            check(dec(full['refundTotal'])==dec(whole['total']) and full['pointsReversed']==whole['pointsEarned'],'choosing every book refunds the whole order exactly')
+            tally=sum(1 for o in admin.call('GET','/api/orders') if o['customerId']==a['id'] and (o.get('cancellation') or {}).get('status')=='Approved')
+            check(tally==2,'an accepted partial cancellation counts toward the tally')
             ranking=admin.call('GET','/api/orders/best-sellers'); check(all('customerEmail' not in r for r in ranking),'public best sellers expose only aggregated book sales')
             MockModel.fixtures['incorrect prose price']=(dict(kind='question',subject='book details',quantityMode='increment',quantity=None,duplicates='ask',constraints={}), 'get_book_details', dict(book_id=2))
             member_card=alice.chat('incorrect prose price')['books'][0]
@@ -258,18 +319,25 @@ def run(browser=False):
             run_response_selection(alice,Api(base),admin,MockModel,check)
             from sqlite_workflows import run as run_sqlite_workflows
             run_sqlite_workflows(base,Api,admin,check,state)
-            # Age a real receipt in the temporary database, then reload the snapshot.
-            expired=Api(base); expired.register('expired-refund@example.com')
+            # Age real receipts in the temporary database, then reload the snapshot.
+            import datetime
+            expired=Api(base); expired.register('expired-cancel@example.com')
             paid=expired.call('POST','/api/orders',expired.purchase([(3,1)]),201)
+            recent=expired.call('POST','/api/orders',expired.purchase([(3,1)]),201)
             stock=admin.call('GET','/api/books/3')['inventory']
             stop()
+            now=datetime.datetime.now(datetime.timezone.utc)
+            def aged(days): return (now-datetime.timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%S.0000000+00:00')
             with contextlib.closing(sqlite3.connect(state)) as connection:
                 with connection:
-                    connection.execute('UPDATE Orders SET Date=? WHERE Id=?',('2020-01-01T00:00:00.0000000+00:00',paid['id']))
+                    connection.execute('UPDATE Orders SET Date=? WHERE Id=?',(aged(8),paid['id']))
+                    connection.execute('UPDATE Orders SET Date=? WHERE Id=?',(aged(6),recent['id']))
             start()
-            response=expired.call('POST',f"/api/customers/me/orders/{paid['id']}/refund",dict(type='Return',reason='No longer needed'),409)
-            check('30-day return window' in response['error'] and admin.call('GET','/api/books/3')['inventory']==stock,
-                  'expired order rejects refunds without restocking')
+            response=expired.call('POST',f"/api/customers/me/orders/{paid['id']}/cancel",dict(reason='No longer needed'),409)
+            check('7-day cancellation window' in response['error'] and admin.call('GET','/api/books/3')['inventory']==stock,
+                  'order older than 7 days rejects cancellation requests')
+            within=expired.call('POST',f"/api/customers/me/orders/{recent['id']}/cancel",dict(reason='Other',comments='Six days later'))
+            check(within['cancellation']['status']=='Pending','order within 7 days accepts a cancellation request')
             if browser:
                 from browser_checks import run_browser
                 run_browser(base,check)

@@ -15,19 +15,22 @@ def run_browser(base, check):
             page.locator('#assistantInput').fill(text); page.locator('#assistantSend').click()
             expect(page.locator('#assistantSend')).to_be_enabled(timeout=15000)
             assert not page.locator('#assistantRetry').is_visible(),page.locator('#assistantStatus').inner_text()
-        go('catalog.html'); page.wait_for_selector('.book-grid .card'); page.wait_for_function('favoritesAvailable')
-        page.locator('.favorite-button').first.click(); page.wait_for_function('favoriteBookIds.length === 1')
-        favorite_id=page.evaluate('favoriteBookIds[0]'); check(bool(page.evaluate("localStorage.getItem('savedFavorites')")),'browser guest favorites persist locally')
+        go('catalog.html'); page.wait_for_selector('.book-grid .card'); page.evaluate('favoritesReady')
+        check(not page.evaluate('favoritesAvailable') and page.locator('.favorite-button').first.is_hidden() and page.locator('.navbar-favorites-link').is_hidden(),'guests see no favorite hearts or Favorites link')
         page.screenshot(path=str(artifacts/'desktop-catalog.png'),full_page=False)
+        go('favorites.html'); page.wait_for_url('**/login.html'); check(True,'guests opening Favorites are sent to log in')
         go('signup.html')
         for id,value in [('firstNameInput','Browser'),('lastNameInput','Reader'),('emailInput','browser@example.com'),('passwordInput','test-password-123'),('confirmPasswordInput','test-password-123')]: page.locator('#'+id).fill(value)
-        page.locator('#signupButton').click(); page.wait_for_url('**/index.html'); page.wait_for_function('favoritesAvailable && favoriteBookIds.length === 1')
-        check(page.evaluate('favoriteBookIds[0]')==favorite_id and not page.evaluate("localStorage.getItem('savedFavorites')"),'browser registration merges guest favorites and displays membership')
+        page.locator('#signupButton').click(); page.wait_for_url('**/index.html'); page.wait_for_function('favoritesAvailable')
+        check(page.locator('.navbar-favorites-link').is_visible(),'registered customers see the Favorites link')
         expect(page.locator('#memberBenefitsTitle')).not_to_be_visible()
         expect(page.locator('#memberBenefitList')).to_contain_text('Member bookshelf')
         expect(page.locator('#currentOfferList')).not_to_contain_text('Member bookshelf')
         check(True,'members see benefits separately from promotions and no membership signup panel')
         page.screenshot(path=str(artifacts/'desktop-home.png'),full_page=False)
+        go('catalog.html'); page.wait_for_selector('.book-grid .card'); page.wait_for_function('favoritesAvailable')
+        page.locator('.favorite-button').first.click(); page.wait_for_function('favoriteBookIds.length === 1')
+        go('favorites.html'); expect(page.locator('#favoritesTableBody tr')).to_have_count(1); check(True,'customers save favorites to their account and view them')
         go('help.html'); chat('Recommend fantasy'); expect(page.locator('.assistant-book')).to_have_count(3)
         chat('add the second one'); check(page.evaluate('getCartItemCount(loadCartFromStorage())')==2,'browser conversational addition uses actual cart logic')
         go('cart.html'); page.wait_for_selector('#cartTableBody tr')
@@ -99,41 +102,69 @@ def run_browser(base, check):
         check('Points Earned' in csv and 'Rewards Discount' in csv and 'Browser Reader' in csv,'CSV export includes real account purchase and rewards snapshots')
         go('account.html')
         orders=context.request.get(base+'/api/customers/me/orders').json()
-        check(len(orders)==2,'browser account has two purchases eligible for refund')
+        check(len(orders)==2,'browser account has two purchases eligible for cancellation')
         page.evaluate("""() => {
             accountOrders = accountOrders.map(order => ({...order, date: '2020-01-01T00:00:00Z'}));
             renderOrders();
         }""")
-        expect(page.locator('#accountOrderList')).to_contain_text('return window closed')
-        expect(page.locator('.account-order').get_by_role('button',name=re.compile(r"^Return order #\d+$"))).to_have_count(0)
+        expect(page.locator('#accountOrderList')).to_contain_text('7-day cancellation window closed')
+        expect(page.locator('.account-order').get_by_role('button',name=re.compile(r"^Cancel order #\d+$"))).to_have_count(0)
         go('account.html')
-        expect(page.locator('.account-order').get_by_role('button',name=re.compile(r"^Return order #\d+$"))).to_have_count(2)
-        check(True, 'expired order UI explains ineligibility instead of opening a refund form')
-        for order, action, kind in [(orders[0],'Cancel Order','Cancellation'),(orders[1],'Return Order','Return')]:
-            before={item['bookId']:context.request.get(base+f"/api/books/{item['bookId']}").json()['inventory'] for item in order['items']}
-            before_points=context.request.get(base+'/api/customers/me/rewards').json()['balance']
+        expect(page.locator('.account-order').get_by_role('button',name=re.compile(r"^Cancel order #\d+$"))).to_have_count(2)
+        check(page.get_by_role('button',name=re.compile(r"^Return order")).count()==0,
+              'returns are gone and expired orders explain the closed cancellation window')
+        # The customer asks to cancel; an Admin accepts the first request and denies the second.
+        def inventory(order): return {i['bookId']:context.request.get(base+f"/api/books/{i['bookId']}").json()['inventory'] for i in order['items']}
+        def points(): return context.request.get(base+'/api/customers/me/rewards').json()['balance']
+        for order, decision in [(orders[0],'approve'),(orders[1],'deny')]:
+            before=inventory(order); before_points=points()
             card=page.locator('.account-order').filter(has_text=f"Order #{order['id']}")
-            card.get_by_role('button',name=f"{action.split()[0]} order #{order['id']}").click()
-            modal=page.locator('#refundModal')
+            card.get_by_role('button',name=f"Cancel order #{order['id']}").click()
+            modal=page.locator('#cancelModal')
             expect(modal).to_be_visible()
-            expect(modal.locator('#refundModalTitle')).to_have_text(f"{action} #{order['id']}")
-            expect(modal.locator('#refundSummary')).to_contain_text(f"${order['total']:.2f}")
-            expect(modal.locator('#refundItems')).to_contain_text(order['items'][0]['title'])
-            modal.locator('#refundReasonSelect').select_option('Other')
-            modal.locator('#refundSubmitButton').click()
-            expect(modal.locator('#refundError')).to_contain_text('Describe your reason')
-            modal.locator('#refundCommentsInput').fill('Isolated browser verification')
-            modal.locator('#refundSubmitButton').click()
+            expect(modal.locator('#cancelModalTitle')).to_have_text(f"Cancel Order #{order['id']}")
+            expect(modal.locator('#cancelSummary')).to_contain_text(f"${order['total']:.2f}")
+            expect(modal.locator('#cancelItemList')).to_contain_text(order['items'][0]['title'])
+            expect(modal.locator('#cancelWholeOrderInput')).to_be_checked()
+            expect(modal.locator('#cancelRefundPreview')).to_contain_text(f"${order['total']:.2f}")
+            modal.locator('#cancelReasonSelect').select_option('Other')
+            modal.locator('#cancelSubmitButton').click()
+            expect(modal.locator('#cancelError')).to_contain_text('Describe your reason')
+            modal.locator('#cancelCommentsInput').fill('Isolated browser verification')
+            modal.locator('#cancelSubmitButton').click()
             expect(modal).to_be_hidden()
-            expect(page.locator('#accountOrderList')).to_contain_text('Total refunded')
-            expect(card.get_by_role('button',name=f"{action.split()[0]} order #{order['id']}")).to_have_count(0)
+            expect(card).to_contain_text('waiting for review')
+            expect(card.get_by_role('button',name=f"Cancel order #{order['id']}")).to_have_count(0)
+            check(inventory(order)==before and points()==before_points,'a cancellation request changes nothing until an Admin decides')
+            duplicate=context.request.post(base+f"/api/customers/me/orders/{order['id']}/cancel",data=dict(reason='No longer needed'))
+            check(duplicate.status==409,'an order with a cancellation request rejects a second request')
+            admin.goto(base+'/admin.html',wait_until='domcontentloaded'); admin.locator('#ordersTab').click()
+            expect(admin.locator('#pendingCancellationBadge')).to_have_text('1')
+            admin.locator('label[for="orderFilterRequests"]').click()
+            staff_card=admin.locator('#orderHistoryList article').filter(has_text=f"Order #{order['id']}")
+            expect(staff_card).to_contain_text('Reason: Other (Isolated browser verification)')
+            label='Accept' if decision=='approve' else 'Deny'
+            staff_card.get_by_role('button',name=f"{label} cancellation of order #{order['id']}").click()
+            expect(admin.locator('#orderHistoryMessage')).to_contain_text('was cancelled' if decision=='approve' else 'was denied')
+            expect(admin.locator('#pendingCancellationBadge')).to_be_hidden()
+            go('account.html')
+            card=page.locator('.account-order').filter(has_text=f"Order #{order['id']}")
             updated=next(o for o in context.request.get(base+'/api/customers/me/orders').json() if o['id']==order['id'])
-            check(updated['refund']['type']==kind and updated['refund']['total']==order['total'] and
-                  all(context.request.get(base+f"/api/books/{i['bookId']}").json()['inventory']==before[i['bookId']]+i['quantity'] for i in order['items']) and
-                  context.request.get(base+'/api/customers/me/rewards').json()['balance']==before_points-order['pointsEarned']+order['pointsRedeemed'],
-                  f'browser {action} shows correct receipt and adjusts inventory and rewards')
-            duplicate=context.request.post(base+f"/api/customers/me/orders/{order['id']}/refund",data=dict(type=kind,reason='No longer needed'))
-            check(duplicate.status==409,'already refunded order rejects a duplicate request')
+            if decision=='approve':
+                expect(card).to_contain_text('Cancelled on')
+                check(updated['cancellation']['status']=='Approved' and
+                      all(inventory(order)[i['bookId']]==before[i['bookId']]+i['quantity'] for i in order['items']) and
+                      points()==before_points-order['pointsEarned']+order['pointsRedeemed'],
+                      'Admin acceptance cancels the order, restocks its books and adjusts rewards')
+            else:
+                expect(card).to_contain_text('request was denied')
+                check(updated['cancellation']['status']=='Denied' and inventory(order)==before and points()==before_points,
+                      'Admin denial keeps the order, stock and points unchanged')
+        check(page.locator('#cancellationTally').count()==0 and 'Cancelled orders for' not in page.locator('#accountOrderList').inner_text(),
+              'the cancellation tally is not shown to customers')
+        admin.locator('label[for="orderFilterAll"]').click()
+        expect(admin.locator('#orderHistoryList')).to_contain_text('Cancelled orders for this customer: 1')
+        check(True,'Admins see the customer cancellation tally')
         shopper=browser.new_context()
         guest=shopper.new_page()
         guest.on('pageerror',lambda error:errors.append(str(error)))

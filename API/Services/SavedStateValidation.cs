@@ -70,20 +70,43 @@ public static class SavedStateValidation
                 throw new InvalidDataException($"Saved order {order.Id} overflows monetary calculations. It was not reset.", error);
             }
 
-            // Account link, saved-card snapshot, and refund receipt are optional.
-            // A refund must repay exactly what the order charged.
+            // Account link, saved-card snapshot, and cancellation are optional.
             Require(order.CustomerId is null or > 0 &&
                 (order.PaymentMethod is null ||
                     (!string.IsNullOrWhiteSpace(order.PaymentMethod) && order.PaymentMethod.Length <= 100)),
                 $"invalid account or payment details in order {order.Id}.");
-            if (order.Refund is { } refund)
+            // A pending request has no decision yet; a decided one records when and by whom.
+            // Reasons from before cancellations needed review may be outside today's list.
+            if (order.Cancellation is { } cancellation)
             {
-                Require(OrderRefundPolicy.GetError(refund.Type, refund.Reason, refund.Comments) == "" &&
-                    refund.Comments == OrderRefundPolicy.NormalizeComments(refund.Comments) &&
-                    refund.Date.Offset == TimeSpan.Zero && refund.Date >= order.Date &&
-                    refund.Subtotal == (order.Subtotal ?? order.Total) &&
-                    refund.Tax == (order.Tax ?? 0) && refund.Total == order.Total,
-                    $"invalid refund receipt in order {order.Id}.");
+                var pending = cancellation.Status == OrderCancellationPolicy.Pending;
+                Require(OrderCancellationPolicy.IsStatus(cancellation.Status) &&
+                    !string.IsNullOrWhiteSpace(cancellation.Reason) &&
+                    cancellation.Reason.Length <= OrderCancellationPolicy.MaxReasonLength &&
+                    cancellation.Comments == OrderCancellationPolicy.NormalizeComments(cancellation.Comments) &&
+                    (cancellation.Comments?.Length ?? 0) <= OrderCancellationPolicy.MaxCommentsLength &&
+                    cancellation.RequestedAt.Offset == TimeSpan.Zero && cancellation.RequestedAt >= order.Date &&
+                    (pending
+                        ? cancellation.DecidedAt is null && cancellation.DecidedBy is null
+                        : cancellation.DecidedAt is { } decidedAt && decidedAt.Offset == TimeSpan.Zero &&
+                            decidedAt >= cancellation.RequestedAt &&
+                            (cancellation.DecidedBy is null ||
+                                (!string.IsNullOrWhiteSpace(cancellation.DecidedBy) && cancellation.DecidedBy.Length <= 100))),
+                    $"invalid cancellation in order {order.Id}.");
+                // Books from this order, each once, 1 up to the copies bought; the
+                // saved refund must equal the policy's calculation exactly.
+                var items = cancellation.Items;
+                Require(items is not null && items.Count > 0 &&
+                    items.Select(item => item.BookId).Distinct().Count() == items.Count &&
+                    items.All(item => order.Items.Any(line => line.BookId == item.BookId &&
+                        item.Quantity >= 1 && item.Quantity <= line.Quantity)),
+                    $"invalid cancelled books in order {order.Id}.");
+                var refund = OrderCancellationPolicy.CalculateRefund(order, items!);
+                Require(cancellation.RefundSubtotal == refund.Subtotal && cancellation.RefundTax == refund.Tax &&
+                    cancellation.RefundTotal == refund.Total && cancellation.PointsReversed == refund.PointsReversed &&
+                    cancellation.PointsRestored == refund.PointsRestored &&
+                    refund.Subtotal >= 0 && refund.Tax >= 0 && refund.Total >= 0 && refund.PointsReversed >= 0 && refund.PointsRestored >= 0,
+                    $"invalid cancellation refund in order {order.Id}.");
             }
         }
         // --- Safe next-ID counters ---
@@ -112,16 +135,17 @@ public static class SavedStateValidation
             var o = state.Orders.SingleOrDefault(o => o.Id == e.OrderId && o.CustomerId == e.CustomerId);
             Require(o is not null && state.Customers!.Any(c => c.Id == e.CustomerId) && e.Date != default, "orphaned reward entry.");
             Require(e.Kind switch { "Earn" => e.Points == o!.PointsEarned, "Redeem" => e.Points == -o!.PointsRedeemed,
-                "RefundEarn" => o!.Refund is not null && e.Points == -o.PointsEarned,
-                "RefundRedeem" => o!.Refund is not null && e.Points == o.PointsRedeemed, _ => false }, "reward entry mismatch.");
+                // Accepted cancellations reverse the points worked out with the request.
+                "RefundEarn" => o!.CancellationApproved && e.Points == -o.Cancellation!.PointsReversed,
+                "RefundRedeem" => o!.CancellationApproved && e.Points == o.Cancellation!.PointsRestored, _ => false }, "reward entry mismatch.");
         }
         foreach (var o in state.Orders.Where(o => o.RequestKey.HasValue && o.CustomerId.HasValue))
         {
             Require(o.PointsEarned == decimal.Floor(o.Subtotal ?? 0), "earned points mismatch.");
             foreach (var kind in new[] { "Earn", "Redeem" })
                 Require(state.Rewards!.Count(e => e.OrderId == o.Id && e.Kind == kind) == 1, "missing purchase ledger entry.");
-            if (o.Refund is not null) foreach (var kind in new[] { "RefundEarn", "RefundRedeem" })
-                Require(state.Rewards!.Count(e => e.OrderId == o.Id && e.Kind == kind) == 1, "missing refund ledger entry.");
+            if (o.CancellationApproved) foreach (var kind in new[] { "RefundEarn", "RefundRedeem" })
+                Require(state.Rewards!.Count(e => e.OrderId == o.Id && e.Kind == kind) == 1, "missing cancellation ledger entry.");
         }
         // --- Customer accounts ---
         // Emails are saved normalized, so one email can hold only one account.

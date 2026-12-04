@@ -49,17 +49,19 @@ function buildOrderCsv(orders) {
             'Sales Tax Rate',
             'Sales Tax',
             'Status',
-            'Refund Receipt',
-            'Refund Date',
-            'Refund Total',
-            'Refund Reason',
-            'Refund Comments',
+            'Cancellation Requested',
+            'Cancellation Decided',
+            'Cancellation Decided By',
+            'Cancellation Reason',
+            'Cancellation Comments',
+            'Cancelled Books',
+            'Refund Total (accepted cancellations)',
             'Payment Method', 'Customer Account ID', 'Regular Unit Price', 'Promotion', 'Promotion Savings', 'Rewards Discount', 'Points Redeemed', 'Points Earned'
         ]
     ];
 
     orders.forEach(function (order) {
-        const refund = order.refund || null;
+        const cancellation = order.cancellation || null;
         const items = Array.isArray(order.items) && order.items.length > 0
             ? order.items
             : [null];
@@ -94,11 +96,13 @@ function buildOrderCsv(orders) {
                 getOrderTotals(order).taxRate,
                 getOrderTotals(order).tax,
                 getOrderStatusLabel(order),
-                refund ? getRefundReceiptNumber(order) : '',
-                refund ? formatOrderDate(refund.date) : '',
-                refund ? refund.total : '',
-                refund ? refund.reason : '',
-                refund ? neutralizeSpreadsheetFormula(refund.comments || '') : '',
+                cancellation ? formatOrderDate(cancellation.requestedAt) : '',
+                cancellation && cancellation.decidedAt ? formatOrderDate(cancellation.decidedAt) : '',
+                cancellation ? neutralizeSpreadsheetFormula(cancellation.decidedBy || '') : '',
+                cancellation ? neutralizeSpreadsheetFormula(cancellation.reason) : '',
+                cancellation ? neutralizeSpreadsheetFormula(cancellation.comments || '') : '',
+                cancellation ? neutralizeSpreadsheetFormula(formatCancelledItems(order)) : '',
+                isCancellationApproved(order) ? cancellation.refundTotal : '',
                 order.paymentMethod || '', order.customerId || '', item?.regularPrice ?? item?.price ?? '',
                 neutralizeSpreadsheetFormula(item?.promotionName || ''), order.promotionSavings || 0, order.rewardDiscount || 0, order.pointsRedeemed || 0, order.pointsEarned || 0
             ]);

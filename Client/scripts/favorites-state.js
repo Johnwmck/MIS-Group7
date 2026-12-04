@@ -15,8 +15,8 @@ let favoritesAvailable = false;
 // The load error, if the API could not be reached.
 let favoritesLoadError = null;
 
-// Moves favorites saved in this browser into the customer's account, once.
-let favoritesCustomer = null;
+// Guests cannot save favorites. Lists an older version saved in this browser
+// move into the customer's account at their next login, once.
 function guestFavorites() {
     try { const ids = JSON.parse(localStorage.getItem(LEGACY_FAVORITES_STORAGE_KEY) || '[]'); return Array.isArray(ids) ? [...new Set(ids.filter(Number.isInteger))] : []; }
     catch (_) { return []; }
@@ -34,10 +34,10 @@ async function importLegacyFavorites() {
 async function loadFavorites() {
     favoritesLoadError = null;
     try {
+        // Only a logged-in customer account has favorites; guests and staff get none.
         const customer = await loadCurrentCustomerFromApi();
-        favoritesCustomer = customer;
-        favoritesAvailable = true;
-        favoriteBookIds = customer ? await loadFavoriteIdsFromApi() : guestFavorites();
+        favoritesAvailable = Boolean(customer);
+        favoriteBookIds = customer ? await loadFavoriteIdsFromApi() : [];
         if (customer && localStorage.getItem(LEGACY_FAVORITES_STORAGE_KEY)) {
             await importLegacyFavorites();
         }
@@ -56,19 +56,16 @@ function isFavoriteBook(bookId) {
     return favoriteBookIds.includes(bookId);
 }
 
+// The API rejects these with 401 unless a customer is logged in.
 async function removeFavoriteBook(bookId) {
-    if (favoritesCustomer) favoriteBookIds = await removeFavoriteInApi(bookId);
-    else { favoriteBookIds = guestFavorites().filter(id => id !== bookId); localStorage.setItem(LEGACY_FAVORITES_STORAGE_KEY, JSON.stringify(favoriteBookIds)); }
+    favoriteBookIds = await removeFavoriteInApi(bookId);
     updateFavoriteDisplays();
 }
 
 async function toggleFavoriteBook(bookId) {
-    if (favoritesCustomer) favoriteBookIds = isFavoriteBook(bookId) ? await removeFavoriteInApi(bookId) : await addFavoriteInApi(bookId);
-    else {
-        const ids = guestFavorites();
-        favoriteBookIds = ids.includes(bookId) ? ids.filter(id => id !== bookId) : [...ids, bookId];
-        localStorage.setItem(LEGACY_FAVORITES_STORAGE_KEY, JSON.stringify(favoriteBookIds));
-    }
+    favoriteBookIds = isFavoriteBook(bookId)
+        ? await removeFavoriteInApi(bookId)
+        : await addFavoriteInApi(bookId);
 }
 
 // --- Reconciliation after catalog changes ---

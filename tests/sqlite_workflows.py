@@ -45,15 +45,17 @@ def run(base, Api, admin, check, database_path):
         'deleting a book preserves receipts and hides dangling favorites')
     updated=next(p for p in admin.call('GET','/api/promotions/manage') if p['id']==offer['id'])
     check(updated['bookIds']==[] and not updated['active'],'catalog deletion removes promotion links and deactivates empty offer')
-    refunded=owner.call('POST',f"/api/customers/me/orders/{receipt['id']}/refund",dict(type='Cancellation',reason='No longer needed'))
-    check(refunded['refund']['total']==paid['total'] and owner.call('GET','/api/customers/me/rewards')['balance']==0,
-        'cancellation of deleted book refunds original total and reverses rewards without recreating catalog row')
-    owner.call('POST',f"/api/customers/me/orders/{receipt['id']}/refund",dict(type='Cancellation',reason='No longer needed'),409)
+    owner.call('POST',f"/api/customers/me/orders/{receipt['id']}/cancel",dict(reason='No longer needed'))
+    approved=admin.call('POST',f"/api/orders/{receipt['id']}/cancellation/approve",{})
+    check(approved['cancellation']['status']=='Approved' and approved['total']==paid['total'] and
+        owner.call('GET','/api/customers/me/rewards')['balance']==0,
+        'accepted cancellation of deleted book reverses rewards without recreating catalog row')
+    owner.call('POST',f"/api/customers/me/orders/{receipt['id']}/cancel",dict(reason='No longer needed'),409)
     with contextlib.closing(sqlite3.connect(database_path)) as database:
         check(database.execute('SELECT count(*) FROM OrderItems WHERE OrderId=?',(receipt['id'],)).fetchone()[0]==1 and
-            database.execute('SELECT count(*) FROM Refunds WHERE OrderId=?',(receipt['id'],)).fetchone()[0]==1 and
+            database.execute("SELECT count(*) FROM Cancellations WHERE OrderId=? AND Status='Approved' AND DecidedBy IS NOT NULL",(receipt['id'],)).fetchone()[0]==1 and
             database.execute('SELECT count(*) FROM RewardEntries WHERE OrderId=?',(receipt['id'],)).fetchone()[0]==4,
-            'SQL inspection confirms retained item, one refund and unique reversal entries')
+            'SQL inspection confirms retained item, one approved cancellation and unique reversal entries')
 
     profile=Api(base); profile.register('closeout-profile@example.com')
     old_session=Api(base)

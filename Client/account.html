@@ -97,8 +97,9 @@
                     <span class="page-eyebrow">Purchases</span>
                     <h2 class="mb-1">Order History</h2>
                     <p class="text-muted">
-                        Orders you place while logged in appear here. You can return or cancel an
-                        demo order within 30 days. This restores demo inventory and adjusts points; no money moves.
+                        Orders you place while logged in appear here. Within 7 days of purchase you can ask to cancel
+                        the whole order or just some of its books. An administrator accepts or denies each request; an
+                        accepted cancellation restores demo inventory and adjusts points. No money moves. Returns are not offered.
                     </p>
 
                     <p class="alert alert-success d-none" id="orderMessage" role="status" tabindex="-1"></p>
@@ -297,41 +298,53 @@
         </div>
     </main>
 
-    <!-- Return / cancel form. account.js fills it for the chosen order. -->
-    <div class="modal fade" id="refundModal" tabindex="-1" aria-labelledby="refundModalTitle" aria-hidden="true">
+    <!-- Cancel form. account.js fills it for the chosen order; an Admin then
+         accepts or denies the request. -->
+    <div class="modal fade" id="cancelModal" tabindex="-1" aria-labelledby="cancelModalTitle" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
-            <form class="modal-content" id="refundForm" novalidate>
+            <form class="modal-content" id="cancelForm" novalidate>
                 <div class="modal-header">
-                    <h2 class="modal-title h5" id="refundModalTitle">Return Order</h2>
+                    <h2 class="modal-title h5" id="cancelModalTitle">Cancel Order</h2>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
 
                 <div class="modal-body">
-                    <p class="mb-2" id="refundSummary"></p>
-                    <ul class="small text-muted mb-3" id="refundItems"></ul>
+                    <p class="mb-3" id="cancelSummary"></p>
+
+                    <fieldset class="mb-3">
+                        <legend class="form-label fs-6 mb-2">Which books do you want to cancel?</legend>
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" id="cancelWholeOrderInput" checked>
+                            <label class="form-check-label fw-semibold" for="cancelWholeOrderInput">Cancel the whole order</label>
+                        </div>
+                        <!-- account.js adds one row per book: a checkbox and the copies to cancel. -->
+                        <div class="vstack gap-2 ps-4" id="cancelItemList"></div>
+                    </fieldset>
+
+                    <p class="alert alert-light border mb-3" id="cancelRefundPreview" role="status" aria-live="polite"></p>
 
                     <div class="mb-3">
-                        <label class="form-label" for="refundReasonSelect" id="refundReasonLabel">
-                            Why are you returning this order?
+                        <label class="form-label" for="cancelReasonSelect">
+                            Why do you want to cancel this order?
                         </label>
-                        <select class="form-select" id="refundReasonSelect" required></select>
+                        <select class="form-select" id="cancelReasonSelect" required></select>
                     </div>
 
                     <div class="mb-2">
-                        <label class="form-label" for="refundCommentsInput">
-                            Tell us more <span class="text-muted" id="refundCommentsHint">(optional)</span>
+                        <label class="form-label" for="cancelCommentsInput">
+                            Tell us more <span class="text-muted" id="cancelCommentsHint">(optional)</span>
                         </label>
-                        <textarea class="form-control" id="refundCommentsInput" rows="3" maxlength="500"></textarea>
+                        <textarea class="form-control" id="cancelCommentsInput" rows="3" maxlength="500"></textarea>
                     </div>
 
-                    <p class="alert alert-danger d-none mb-0 mt-3" id="refundError" role="alert"></p>
+                    <p class="alert alert-danger d-none mb-0 mt-3" id="cancelError" role="alert"></p>
                 </div>
 
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
                         Keep Order
                     </button>
-                    <button type="submit" class="btn btn-primary" id="refundSubmitButton">Submit Return</button>
+                    <button type="submit" class="btn btn-danger" id="cancelSubmitButton">Request Cancellation</button>
                 </div>
             </form>
         </div>
@@ -340,15 +353,15 @@
     <footer id="siteFooter" class="site-footer mt-auto"></footer>
 
     <script src="scripts/internal-users.js"></script>
-    <script src="scripts/customer-accounts.js?v=account-2"></script>
+    <script src="scripts/customer-accounts.js?v=cancellations-1"></script>
     <script src="scripts/payment-cards.js"></script>
     <script src="scripts/navbar-scroll.js"></script>
     <script src="scripts/auth.js?v=account-page-1"></script>
     <script src="scripts/book-utils.js?v=tax-breakdown-1"></script>
-    <script src="scripts/reporting.js?v=refunds-1"></script>
+    <script src="scripts/reporting.js?v=cancellations-2"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="scripts/section-nav.js"></script>
-    <script src="scripts/account.js?v=account-1"></script>
+    <script src="scripts/account.js?v=cancellations-2"></script>
     <script src="scripts/site-footer.js?v=review-1"></script>
 </body>
 

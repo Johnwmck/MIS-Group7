@@ -28,6 +28,16 @@ public class Order
     // The saved card chosen at checkout, as text such as "Visa ending in 4242",
     // so later card changes cannot rewrite the receipt. Null when none was chosen.
     public string? PaymentMethod { get; init; }
-    // Added once if the customer returns or cancels the order; null otherwise.
-    public OrderRefund? Refund { get; set; }
+    // Added once if the customer asks to cancel the order; null otherwise.
+    public OrderCancellation? Cancellation { get; set; }
+
+    // True once an Admin accepted the cancellation: its books were restocked and
+    // its refund recorded. The cancellation may cover only some of the books.
+    [JsonIgnore]
+    public bool CancellationApproved => Cancellation?.Status == "Approved";
+
+    // Copies of a book that an accepted cancellation took out of this sale.
+    public int CancelledQuantity(int bookId) => CancellationApproved
+        ? Cancellation!.Items.Where(item => item.BookId == bookId).Sum(item => item.Quantity)
+        : 0;
 }

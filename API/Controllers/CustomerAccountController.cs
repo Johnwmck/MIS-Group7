@@ -6,7 +6,7 @@ using Team7Books.Api.Services;
 namespace Team7Books.Api.Controllers;
 
 // The logged-in customer's account page: account info and password, order
-// history with returns and cancellations, and saved payment methods. Every
+// history with cancellation requests, and saved payment methods. Every
 // action works only on the account in the login cookie; 401 when logged out.
 [ApiController]
 [Route("api/customers/me")]
@@ -95,7 +95,7 @@ public class CustomerAccountController : ControllerBase
         return NoContent();
     }
 
-    // --- Order history, returns, and cancellations ---
+    // --- Order history and cancellation requests ---
 
     [HttpGet("orders")]
     public ActionResult<List<Order>> GetOrders()
@@ -112,12 +112,14 @@ public class CustomerAccountController : ControllerBase
         }
     }
 
-    // Returns or cancels a whole order within the return window. The books go
-    // back into stock and the order gains a refund receipt; nothing is deleted.
-    [HttpPost("orders/{id:int}/refund")]
-    public ActionResult<Order> RefundOrder(int id, [FromBody] OrderRefundRequest request)
+    // Asks to cancel some or all of an order's books within the cancellation
+    // window; no items means the whole order. Nothing changes yet: an Admin
+    // accepts or denies the request from the Admin portal (OrdersController).
+    // One request per order; returns are not offered.
+    [HttpPost("orders/{id:int}/cancel")]
+    public ActionResult<Order> RequestCancellation(int id, [FromBody] CancelOrderRequest request)
     {
-        var error = OrderRefundPolicy.GetError(request.Type, request.Reason, request.Comments);
+        var error = OrderCancellationPolicy.GetRequestError(request.Reason, request.Comments);
         if (error != "") return BadRequest(new { error });
 
         lock (store.SyncRoot)
@@ -129,35 +131,28 @@ public class CustomerAccountController : ControllerBase
             // Another customer's order answers the same as a missing one.
             var order = candidate.Orders.Find(order => order.Id == id && order.CustomerId == customer.Id);
             if (order is null) return NotFound(new { error = "Order not found." });
-            if (order.Refund is not null)
+            if (order.Cancellation is { } existing)
             {
-                var done = order.Refund.Type == OrderRefundPolicy.Return ? "returned" : "cancelled";
-                return Conflict(new { error = $"Order #{id} was already {done}." });
+                return Conflict(new { error = existing.Status switch
+                {
+                    OrderCancellationPolicy.Pending => $"You already asked to cancel order #{id}. It is waiting for review.",
+                    OrderCancellationPolicy.Approved => $"Order #{id} was already cancelled.",
+                    _ => $"Your cancellation request for order #{id} was denied."
+                } });
             }
 
             var now = DateTimeOffset.UtcNow;
-            if (now > OrderRefundPolicy.GetDeadline(order))
-                return Conflict(new { error = $"Order #{id} is past its {OrderRefundPolicy.WindowDays}-day return window." });
+            if (now > OrderCancellationPolicy.GetDeadline(order))
+                return Conflict(new { error = $"Order #{id} is past its {OrderCancellationPolicy.WindowDays}-day cancellation window." });
 
-            // Books deleted from the catalog since the sale are skipped.
-            foreach (var item in order.Items)
-            {
-                var book = candidate.Books.Find(book => book.Id == item.BookId);
-                if (book is null) continue;
-                if (book.Inventory > int.MaxValue - item.Quantity)
-                    return Conflict(new { error = $"{book.Title} cannot be restocked. Please contact the store." });
+            var itemsError = OrderCancellationPolicy.GetItemsError(order, request.Items);
+            if (itemsError != "") return BadRequest(new { error = itemsError });
+            var items = OrderCancellationPolicy.SelectItems(order, request.Items);
+            var refund = OrderCancellationPolicy.CalculateRefund(order, items);
+            if (refund.Subtotal < 0 || refund.Tax < 0 || refund.Total < 0)
+                return Conflict(new { error = $"Order #{id} cannot be partly cancelled online. Choose the whole order instead." });
 
-                book.Inventory += item.Quantity;
-                // Staff views opened before the return must refresh before editing.
-                book.Revision = Guid.NewGuid();
-            }
-
-            order.Refund = OrderRefundPolicy.Create(order, request, now);
-            if (order.RequestKey.HasValue)
-            {
-                candidate.Rewards.Add(new(customer.Id, order.Id, "RefundEarn", -order.PointsEarned, now));
-                candidate.Rewards.Add(new(customer.Id, order.Id, "RefundRedeem", order.PointsRedeemed, now));
-            }
+            order.Cancellation = OrderCancellationPolicy.CreateRequest(request, items, refund, now);
             store.Commit(candidate);
             return Ok(order);
         }

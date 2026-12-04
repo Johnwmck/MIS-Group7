@@ -88,17 +88,17 @@ function changeCustomerPasswordInApi(currentPassword, newPassword) {
     });
 }
 
-// --- Order history, returns, and cancellations ---
+// --- Order history and cancellation requests ---
 
 // Orders placed while logged in, newest first.
 function loadCustomerOrdersFromApi() {
     return sendCustomerRequest('GET', 'me/orders');
 }
 
-// details: { type: 'Return' | 'Cancellation', reason, comments }. Resolves to
-// the updated order with its refund receipt.
-function refundCustomerOrderInApi(orderId, details) {
-    return postCustomerRequest('me/orders/' + orderId + '/refund', details);
+// details: { reason, comments }. Resolves to the updated order, whose
+// cancellation is Pending until an Admin accepts or denies it.
+function requestOrderCancellationInApi(orderId, details) {
+    return postCustomerRequest('me/orders/' + orderId + '/cancel', details);
 }
 
 // --- Saved payment methods ---

@@ -7,13 +7,20 @@
 function getBestSellingItems(orders, limit) {
     const salesByBook = {};
 
-    // Returned and cancelled orders are not sales.
-    orders.filter(function (order) { return !order.refund; }).forEach(function (order) {
+    // Cancelled copies are not sales.
+    orders.forEach(function (order) {
         const orderItems = Array.isArray(order.items)
             ? order.items
             : [];
 
         orderItems.forEach(function (item) {
+            // Guard reporting against an incomplete item response.
+            const ordered = Number.isInteger(item.quantity) && item.quantity > 0
+                ? item.quantity
+                : 1;
+            const quantity = ordered - getCancelledQuantity(order, item.bookId);
+            if (quantity <= 0) return;
+
             const hasBookId = Number.isInteger(item.bookId);
             const key = hasBookId
                 ? 'book-' + item.bookId
@@ -26,11 +33,6 @@ function getBestSellingItems(orders, limit) {
                     quantity: 0
                 };
             }
-
-            // Guard reporting against an incomplete item response.
-            const quantity = Number.isInteger(item.quantity) && item.quantity > 0
-                ? item.quantity
-                : 1;
 
             salesByBook[key].quantity += quantity;
         });
@@ -63,18 +65,86 @@ function formatOrderDate(dateValue) {
     return date.toLocaleString();
 }
 
-// --- Returns and cancellations ---
-// A customer can return or cancel a whole order from their account; the order
-// then carries a refund receipt (order.refund).
+// --- Cancellations ---
+// A customer can ask to cancel some or all of an order's books from their
+// account within 7 days (order.cancellation, with its books in items and the
+// refund worked out by the server). An Admin accepts or denies the request;
+// only an accepted cancellation takes those books out of sales. Returns are
+// not offered.
 
-function getOrderStatusLabel(order) {
-    if (!order.refund) return 'Completed';
-    return order.refund.type === 'Return' ? 'Returned' : 'Cancelled';
+// True once an Admin accepted the cancellation (some or all of the books).
+function isCancellationApproved(order) {
+    return Boolean(order.cancellation) && order.cancellation.status === 'Approved';
 }
 
-// Refund receipts are numbered after their order: order 12 has receipt R-12.
-function getRefundReceiptNumber(order) {
-    return 'R-' + order.id;
+function isCancellationPending(order) {
+    return Boolean(order.cancellation) && order.cancellation.status === 'Pending';
+}
+
+// True when the cancellation covers every copy of every book in the order.
+function isWholeOrderCancellation(order) {
+    const cancelled = order.cancellation ? order.cancellation.items || [] : [];
+    return (order.items || []).every(function (line) {
+        return cancelled.some(function (item) {
+            return item.bookId === line.bookId && item.quantity === line.quantity;
+        });
+    });
+}
+
+// Copies of a book that an accepted cancellation took out of the sale.
+function getCancelledQuantity(order, bookId) {
+    if (!isCancellationApproved(order)) return 0;
+    return (order.cancellation.items || []).reduce(function (sum, item) {
+        return sum + (item.bookId === bookId ? item.quantity : 0);
+    }, 0);
+}
+
+// "1 × Title, 2 × Title" for the books in the cancellation.
+function formatCancelledItems(order) {
+    return (order.cancellation.items || []).map(function (item) {
+        const line = (order.items || []).find(function (line) { return line.bookId === item.bookId; });
+        return item.quantity + ' × ' + (line ? line.title : 'Book #' + item.bookId);
+    }).join(', ');
+}
+
+function getOrderStatusLabel(order) {
+    if (!order.cancellation) return 'Completed';
+    if (order.cancellation.status === 'Pending') return 'Cancellation Requested';
+    if (order.cancellation.status === 'Approved') {
+        return isWholeOrderCancellation(order) ? 'Cancelled' : 'Partially Cancelled';
+    }
+    return 'Cancellation Denied';
+}
+
+// The customer's tally (Admin portal only): how many of their orders had a
+// cancellation accepted, whether for some or all of the books.
+function getCancellationTally(orders, customerId) {
+    if (!customerId) return 0;
+    return orders.filter(function (order) {
+        return order.customerId === customerId && isCancellationApproved(order);
+    }).length;
+}
+
+// One line for staff: the books, when it was asked or decided, by whom, why,
+// and the refund.
+function describeCancellation(order) {
+    const cancellation = order.cancellation;
+    const books = (isWholeOrderCancellation(order) ? 'Whole order: ' : 'Books: ') + formatCancelledItems(order);
+    const reason = 'Reason: ' + cancellation.reason +
+        (cancellation.comments ? ' (' + cancellation.comments + ')' : '');
+    const decidedBy = cancellation.decidedBy ? ' by ' + cancellation.decidedBy : '';
+    const refund = currencyFormatter.format(cancellation.refundTotal);
+
+    if (cancellation.status === 'Pending') {
+        return 'Cancellation requested on ' + formatOrderDate(cancellation.requestedAt) + ' · ' + books +
+            ' · Refund if accepted: ' + refund + ' · ' + reason;
+    }
+    if (cancellation.status === 'Approved') {
+        return getOrderStatusLabel(order) + ' on ' + formatOrderDate(cancellation.decidedAt) + decidedBy +
+            ' · ' + books + ' · Refunded ' + refund + ' · ' + reason;
+    }
+    return 'Cancellation denied on ' + formatOrderDate(cancellation.decidedAt) + decidedBy +
+        ' · Requested ' + formatOrderDate(cancellation.requestedAt) + ' · ' + books + ' · ' + reason;
 }
 
 function createOrderItemRow(item) {
@@ -104,7 +174,10 @@ function createOrderItemRow(item) {
     return row;
 }
 
-function createOrderCard(order) {
+// options.cancellationTally: the customer's cancelled-order count, shown on
+// account orders in the Admin portal only. options.onCancellationDecision(order, 'approve' | 'deny',
+// buttons): shows Accept / Deny on a pending request (Admin portal only).
+function createOrderCard(order, options = {}) {
     const card = document.createElement('article');
     card.className = 'card mb-3';
 
@@ -117,9 +190,9 @@ function createOrderCard(order) {
     const orderTitle = document.createElement('span');
     orderTitle.append(orderId);
 
-    if (order.refund) {
+    if (order.cancellation) {
         const status = document.createElement('span');
-        status.className = 'badge text-bg-secondary ms-2';
+        status.className = 'badge ms-2 ' + (isCancellationPending(order) ? 'text-bg-warning' : 'text-bg-secondary');
         status.textContent = getOrderStatusLabel(order);
         orderTitle.append(status);
     }
@@ -166,16 +239,46 @@ function createOrderCard(order) {
         ' · Points redeemed / earned: ' + (order.pointsRedeemed || 0) + ' / ' + (order.pointsEarned || 0);
     cardBody.appendChild(savings);
 
-    if (order.refund) {
-        const refund = order.refund;
-        const refundNote = document.createElement('div');
-        refundNote.className = 'refund-note mt-3';
-        refundNote.textContent = getOrderStatusLabel(order) + ' on ' + formatOrderDate(refund.date) +
-            ' · Receipt ' + getRefundReceiptNumber(order) +
-            ' · Refunded ' + currencyFormatter.format(refund.total) +
-            ' · Reason: ' + refund.reason +
-            (refund.comments ? ' (' + refund.comments + ')' : '');
-        cardBody.appendChild(refundNote);
+    if (order.customerId && typeof options.cancellationTally === 'number') {
+        const tally = document.createElement('p');
+        tally.className = 'text-end small text-muted mb-0';
+        tally.textContent = 'Cancelled orders for this customer: ' + options.cancellationTally;
+        cardBody.appendChild(tally);
+    }
+
+    if (order.cancellation) {
+        const note = document.createElement('div');
+        note.className = 'cancellation-note mt-3';
+        note.textContent = describeCancellation(order);
+        cardBody.appendChild(note);
+    }
+
+    if (isCancellationPending(order) && options.onCancellationDecision) {
+        const actions = document.createElement('div');
+        actions.className = 'd-flex justify-content-end gap-2 mt-2';
+
+        const acceptButton = document.createElement('button');
+        acceptButton.type = 'button';
+        acceptButton.className = 'btn btn-sm btn-success';
+        acceptButton.textContent = 'Accept Cancellation';
+        acceptButton.setAttribute('aria-label', 'Accept cancellation of order #' + order.id);
+
+        const denyButton = document.createElement('button');
+        denyButton.type = 'button';
+        denyButton.className = 'btn btn-sm btn-outline-danger';
+        denyButton.textContent = 'Deny';
+        denyButton.setAttribute('aria-label', 'Deny cancellation of order #' + order.id);
+
+        const buttons = [acceptButton, denyButton];
+        acceptButton.addEventListener('click', function () {
+            options.onCancellationDecision(order, 'approve', buttons);
+        });
+        denyButton.addEventListener('click', function () {
+            options.onCancellationDecision(order, 'deny', buttons);
+        });
+
+        actions.append(acceptButton, denyButton);
+        cardBody.appendChild(actions);
     }
 
     card.append(cardHeader, cardBody);
@@ -213,41 +316,56 @@ function getMatchingOrders(orders, query) {
                 .includes(normalizedQuery);
         });
 
-        // "returned", "cancelled", or a receipt number such as R-12.
-        const refundMatches = Boolean(order.refund) && (
+        // "cancellation requested", "cancelled", "denied", or the reason given.
+        const cancellationMatches = Boolean(order.cancellation) && (
             getOrderStatusLabel(order).toLowerCase().includes(normalizedQuery) ||
-            getRefundReceiptNumber(order).toLowerCase().includes(normalizedQuery));
+            String(order.cancellation.reason || '').toLowerCase().includes(normalizedQuery));
 
         return orderIdMatches ||
             customerNameMatches ||
             customerEmailMatches ||
             bookTitleMatches ||
-            refundMatches;
+            cancellationMatches;
     });
 }
 
-// --- Order status filter (Admin's All / Returns / Orders) ---
+// --- Order status filter (Admin's All / Cancel Requests / Cancelled / Orders) ---
 
-// 'returns' keeps returned and cancelled orders; 'orders' keeps the rest.
+// 'requests' keeps requests waiting for review, 'cancelled' keeps accepted
+// cancellations (some or all books), and 'orders' keeps every order that still
+// has books sold.
 function filterOrdersByStatus(orders, filter) {
-    if (filter === 'returns') return orders.filter(function (order) { return order.refund; });
-    if (filter === 'orders') return orders.filter(function (order) { return !order.refund; });
+    if (filter === 'requests') return orders.filter(isCancellationPending);
+    if (filter === 'cancelled') return orders.filter(isCancellationApproved);
+    if (filter === 'orders') {
+        return orders.filter(function (order) {
+            return !(isCancellationApproved(order) && isWholeOrderCancellation(order));
+        });
+    }
     return orders;
 }
 
 function getStatusFilterEmptyMessage(filter) {
-    if (filter === 'returns') return 'No orders have been returned or cancelled.';
-    if (filter === 'orders') return 'Every order has been returned or cancelled.';
+    if (filter === 'requests') return 'No cancellation requests are waiting for review.';
+    if (filter === 'cancelled') return 'No orders have been cancelled.';
+    if (filter === 'orders') return 'Every order has been cancelled.';
     return '';
 }
 
 // emptyMessage (optional) replaces "No orders match your search." when the
-// list is empty for another reason, such as the status filter.
-function renderOrderHistory(orders, hasOrders, { orderHistoryList, orderHistoryEmpty, orderExportButton, emptyMessage }) {
+// list is empty for another reason, such as the status filter. allOrders
+// (optional) is the full history. showCancellationTally (Admin portal only)
+// adds each customer's cancellation tally. onCancellationDecision (optional)
+// adds Accept / Deny to pending requests.
+function renderOrderHistory(orders, hasOrders, { orderHistoryList, orderHistoryEmpty, orderExportButton, emptyMessage, allOrders, showCancellationTally, onCancellationDecision }) {
     orderHistoryList.innerHTML = '';
+    const history = allOrders || orders;
 
     orders.forEach(function (order) {
-        orderHistoryList.appendChild(createOrderCard(order));
+        orderHistoryList.appendChild(createOrderCard(order, {
+            cancellationTally: showCancellationTally ? getCancellationTally(history, order.customerId) : undefined,
+            onCancellationDecision: onCancellationDecision
+        }));
     });
 
     if (orders.length === 0) {
@@ -345,16 +463,20 @@ async function renderStats(books, { statsSummaryRow, lowStockList, bestSellersLi
     } catch (error) {
         reportError = true;
     }
-    // Returned and cancelled orders were refunded in full, so they leave the
-    // sales totals and count as refunds instead.
-    const keptOrders = orders.filter(function (order) { return !order.refund; });
+    // Accepted cancellations refund part or all of an order, so their refunds
+    // leave the sales totals. Pending and denied requests are still sales.
+    function kept(order, field, refundField) {
+        const refund = isCancellationApproved(order) ? order.cancellation[refundField] : 0;
+        return getOrderTotals(order)[field] - refund;
+    }
     const ordersPlaced = orders.length;
-    const revenue = keptOrders.reduce(function (sum, order) { return sum + getOrderTotals(order).subtotal; }, 0);
-    const taxCollected = keptOrders.reduce(function (sum, order) { return sum + getOrderTotals(order).tax; }, 0);
-    const charged = keptOrders.reduce(function (sum, order) { return sum + getOrderTotals(order).total; }, 0);
+    const revenue = orders.reduce(function (sum, order) { return sum + kept(order, 'subtotal', 'refundSubtotal'); }, 0);
+    const taxCollected = orders.reduce(function (sum, order) { return sum + kept(order, 'tax', 'refundTax'); }, 0);
+    const charged = orders.reduce(function (sum, order) { return sum + kept(order, 'total', 'refundTotal'); }, 0);
     const refunded = orders.reduce(function (sum, order) {
-        return sum + (order.refund ? order.refund.total : 0);
+        return sum + (isCancellationApproved(order) ? order.cancellation.refundTotal : 0);
     }, 0);
+    const pendingRequests = orders.filter(isCancellationPending).length;
 
     const bestSellers = getBestSellingItems(orders, 5);
 
@@ -366,7 +488,8 @@ async function renderStats(books, { statsSummaryRow, lowStockList, bestSellersLi
         statCard('Revenue (before tax, after refunds)', reportError ? 'Unavailable' : currencyFormatter.format(revenue)) +
         statCard('Sales Tax Collected (after refunds)', reportError ? 'Unavailable' : currencyFormatter.format(taxCollected)) +
         statCard('Total Charged (including tax, after refunds)', reportError ? 'Unavailable' : currencyFormatter.format(charged)) +
-        statCard('Refunds Issued', reportError ? 'Unavailable' : currencyFormatter.format(refunded));
+        statCard('Refunds for Cancelled Orders', reportError ? 'Unavailable' : currencyFormatter.format(refunded)) +
+        statCard('Cancellation Requests Waiting', reportError ? 'Unavailable' : pendingRequests);
 
     lowStockList.innerHTML = lowStockBooks.length
         ? lowStockBooks.map(function (book) {

@@ -43,12 +43,19 @@ public class AddPaymentMethodRequest
     public bool MakeDefault { get; set; }
 }
 
-// The return/cancel form: "Return" or "Cancellation", a listed reason, and comments.
-public class OrderRefundRequest
+// The cancel form: the books and copies to cancel (null means the whole
+// order), a listed reason, and comments. An Admin then accepts or denies it.
+public class CancelOrderRequest
 {
-    public string? Type { get; set; }
+    public List<CancelItemRequest>? Items { get; set; }
     public string? Reason { get; set; }
     public string? Comments { get; set; }
+}
+
+public class CancelItemRequest
+{
+    public int BookId { get; set; }
+    public int Quantity { get; set; }
 }
 
 // What the browser sees about a signed-in customer; never the password hash.

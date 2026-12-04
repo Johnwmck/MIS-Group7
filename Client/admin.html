@@ -82,6 +82,8 @@
                         data-bs-target="#ordersSection" role="tab" aria-controls="ordersSection"
                         aria-selected="false">
                         Order History
+                        <span class="badge rounded-pill text-bg-warning ms-1 d-none" id="pendingCancellationBadge"
+                            title="Cancellation requests waiting for review">0</span>
                     </button>
                 </li>
                 <li class="nav-item" role="presentation">
@@ -205,16 +207,21 @@
                     </div>
 
                     <div class="d-flex flex-wrap align-items-center gap-2">
-                        <!-- Returns = returned or cancelled orders; Orders = everything else.
+                        <!-- Cancel Requests = waiting for an Admin to accept or deny;
+                             Cancelled = accepted; Orders = every order that is still a sale.
                              Export CSV exports the orders shown. -->
                         <div class="btn-group" role="group" aria-label="Show orders">
                             <input type="radio" class="btn-check" name="orderStatusFilter" id="orderFilterAll"
                                 value="all" autocomplete="off" checked>
                             <label class="btn btn-outline-primary" for="orderFilterAll">All</label>
 
-                            <input type="radio" class="btn-check" name="orderStatusFilter" id="orderFilterReturns"
-                                value="returns" autocomplete="off">
-                            <label class="btn btn-outline-primary" for="orderFilterReturns">Returns</label>
+                            <input type="radio" class="btn-check" name="orderStatusFilter" id="orderFilterRequests"
+                                value="requests" autocomplete="off">
+                            <label class="btn btn-outline-primary" for="orderFilterRequests">Cancel Requests</label>
+
+                            <input type="radio" class="btn-check" name="orderStatusFilter" id="orderFilterCancelled"
+                                value="cancelled" autocomplete="off">
+                            <label class="btn btn-outline-primary" for="orderFilterCancelled">Cancelled</label>
 
                             <input type="radio" class="btn-check" name="orderStatusFilter" id="orderFilterOrders"
                                 value="orders" autocomplete="off">
@@ -233,11 +240,14 @@
                 <input type="search" class="form-control mb-3" id="orderSearchInput"
                     placeholder="Search by order ID, customer, email, or book title...">
 
+                <p class="alert d-none" id="orderHistoryMessage" role="status"></p>
+
                 <p class="text-muted" id="orderHistoryEmpty">
                     No completed orders are available.
                 </p>
 
-                <div id="orderHistoryList"></div>
+                <!-- Admins accept or deny cancellation requests on these cards. -->
+                <div id="orderHistoryList" data-review-cancellations="true"></div>
             </section>
 
             <section class="tab-pane" id="accountsSection" role="tabpanel" aria-labelledby="accountsTab"
@@ -419,19 +429,19 @@
     </div>
 
     <script src="scripts/book-utils.js"></script>
-    <script src="scripts/api.js"></script>
+    <script src="scripts/api.js?v=cancellations-1"></script>
     <script src="scripts/cart-state.js?v=concurrency-1"></script>
     <script src="scripts/checkout-state.js"></script>
     <script src="scripts/internal-users.js"></script>
     <script src="scripts/demo-reset.js"></script>
-    <script src="scripts/reporting.js?v=low-stock-1"></script>
-    <script src="scripts/order-export.js"></script>
+    <script src="scripts/reporting.js?v=cancellations-2"></script>
+    <script src="scripts/order-export.js?v=cancellations-2"></script>
     <script src="scripts/navbar-scroll.js"></script>
     <script src="scripts/auth.js?v=account-nav-1"></script>
     <script>
         initializeInternalAccess('Admin');
     </script>
-    <script src="scripts/order-history.js"></script>
+    <script src="scripts/order-history.js?v=cancellations-2"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
     <script src="scripts/section-nav.js"></script>
     <script src="scripts/user-management.js"></script>

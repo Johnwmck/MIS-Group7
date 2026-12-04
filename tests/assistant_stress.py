@@ -105,7 +105,7 @@ def scenarios(catalog):
       Scenario("REF-detour","clarification",[Turn("Add two copies of The Bible.","clarify"),Turn("What are your payment rules?","info",["demo","payment"]),Turn("The King James Version.","read")]),
       Scenario("SEARCH-stale","stale references",[Turn("Show three fantasy books.","recommend",[3,"Fantasy",None]),Turn("Refine it to fantasy books below one cent.","empty"),Turn("Add the second one.","read"),add("Instead add one copy of The Hobbit by title.",hobbit)]),
       Scenario("SEARCH-same","stale references",[Turn("Recommend three fantasy books under $15.","recommend",[3,"Fantasy",15]),Turn("Run that same search again.","recommend",[3,"Fantasy",15]),Turn("Add the second one.","position",[2,1])]),
-      Scenario("POL-returns","policy",[Turn("Can I return a demo book order?","info",["30 days","30-day"]),Turn("Do you actually charge my card?","info",["demo","charge"])]),
+      Scenario("POL-returns","policy",[Turn("Can I return a demo book order?","info",["not offered","7 days","7-day"]),Turn("Do you actually charge my card?","info",["demo","charge"])]),
       Scenario("POL-rewards","policy",[Turn("How does redeeming points work?","info",["100","$5"]),Turn("What are the store's tax rules?","info",["10%"])]),
       Scenario("POL-delivery","policy",[Turn("Do you email receipts or ship these orders?","info",["demo","email","shipping"])]),
       Scenario("POL-deals","policy",[Turn("What deals are available?","info",["offer","promotion","discount"]),Turn("Thanks, no cart changes.","cancel")]),

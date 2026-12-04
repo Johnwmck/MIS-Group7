@@ -38,6 +38,19 @@ async function loadOrdersFromApi() {
     return orders;
 }
 
+// Admin only. decision is 'approve' or 'deny'; resolves to the updated order.
+// Errors carry the HTTP status (409: already decided, 404: no such order).
+async function decideCancellationInApi(orderId, decision) {
+    const response = await fetch('/api/orders/' + orderId + '/cancellation/' + decision, { method: 'POST' });
+    if (!response.ok) {
+        const result = await response.json().catch(function () { return {}; });
+        const error = new Error(result.error || result.title || 'HTTP ' + response.status);
+        error.status = response.status;
+        throw error;
+    }
+    return response.json();
+}
+
 // A lost response does not prove a failed purchase. Mark ambiguous outcomes so
 // checkout can retry its exact saved request with the same idempotency key.
 async function createOrderInApi(request) {

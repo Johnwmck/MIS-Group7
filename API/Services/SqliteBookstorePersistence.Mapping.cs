@@ -175,6 +175,52 @@ CREATE INDEX IX_RewardEntries_CustomerId ON RewardEntries(CustomerId, Date);
 CREATE INDEX IX_Books_Isbn ON Books(Isbn);
 CREATE INDEX IX_Books_Genre ON Books(Genre);
 CREATE UNIQUE INDEX IX_PaymentMethods_Default ON PaymentMethods(CustomerId) WHERE IsDefault = 1;
+""",
+        // 2: returns removed; cancellations are requested by customers and decided
+        // by an Admin. Earlier refunds (returns and cancellations) already restocked
+        // books and reversed points, so they carry over as approved cancellations.
+        """
+CREATE TABLE Cancellations (
+    Position INTEGER NOT NULL CHECK (Position >= 0),
+    OrderId INTEGER NOT NULL,
+    Status TEXT NOT NULL CHECK (Status IN ('Pending', 'Approved', 'Denied')),
+    Reason TEXT NOT NULL,
+    Comments TEXT,
+    RequestedAt TEXT NOT NULL,
+    DecidedAt TEXT,
+    DecidedBy TEXT,
+    PRIMARY KEY (OrderId),
+    FOREIGN KEY (OrderId) REFERENCES Orders(Id) ON DELETE CASCADE,
+    CHECK ((Status = 'Pending') = (DecidedAt IS NULL))
+) STRICT;
+INSERT INTO Cancellations (Position, OrderId, Status, Reason, Comments, RequestedAt, DecidedAt, DecidedBy)
+    SELECT Position, OrderId, 'Approved', Reason, Comments, Date, Date, NULL FROM Refunds;
+DROP TABLE Refunds;
+""",
+        // 3: customers choose which books (and copies) to cancel. Each request
+        // saves its books and the refund and points worked out when it was made.
+        // Every earlier cancellation covered the whole order.
+        """
+ALTER TABLE Cancellations ADD COLUMN RefundSubtotalCents INTEGER NOT NULL DEFAULT 0 CHECK (RefundSubtotalCents >= 0);
+ALTER TABLE Cancellations ADD COLUMN RefundTaxCents INTEGER NOT NULL DEFAULT 0 CHECK (RefundTaxCents >= 0);
+ALTER TABLE Cancellations ADD COLUMN RefundTotalCents INTEGER NOT NULL DEFAULT 0 CHECK (RefundTotalCents >= 0);
+ALTER TABLE Cancellations ADD COLUMN PointsReversed INTEGER NOT NULL DEFAULT 0 CHECK (PointsReversed >= 0);
+ALTER TABLE Cancellations ADD COLUMN PointsRestored INTEGER NOT NULL DEFAULT 0 CHECK (PointsRestored >= 0);
+UPDATE Cancellations SET
+    RefundSubtotalCents = (SELECT coalesce(o.SubtotalCents, o.TotalCents) FROM Orders o WHERE o.Id = Cancellations.OrderId),
+    RefundTaxCents = (SELECT coalesce(o.TaxCents, 0) FROM Orders o WHERE o.Id = Cancellations.OrderId),
+    RefundTotalCents = (SELECT o.TotalCents FROM Orders o WHERE o.Id = Cancellations.OrderId),
+    PointsReversed = (SELECT o.PointsEarned FROM Orders o WHERE o.Id = Cancellations.OrderId),
+    PointsRestored = (SELECT o.PointsRedeemed FROM Orders o WHERE o.Id = Cancellations.OrderId);
+CREATE TABLE CancellationItems (
+    OrderId INTEGER NOT NULL REFERENCES Cancellations(OrderId) ON DELETE CASCADE,
+    BookId INTEGER NOT NULL,
+    Quantity INTEGER NOT NULL CHECK (Quantity > 0),
+    Position INTEGER NOT NULL CHECK (Position >= 0),
+    PRIMARY KEY (OrderId, BookId), UNIQUE (OrderId, Position)
+) STRICT;
+INSERT INTO CancellationItems (OrderId, BookId, Quantity, Position)
+    SELECT i.OrderId, i.BookId, i.Quantity, i.Position FROM OrderItems i JOIN Cancellations c ON c.OrderId = i.OrderId;
 """
     ];
 
@@ -276,19 +322,31 @@ CREATE UNIQUE INDEX IX_PaymentMethods_Default ON PaymentMethods(CustomerId) WHER
         Quantity = Int(r, "Quantity")
     };
 
-    private void WriteOrderRefund(OrderRefund v, int position, SqliteTransaction transaction, int orderId) =>
-        Insert("Refunds", transaction, ["Position", "OrderId", "Type", "Reason", "Comments", "Date", "SubtotalCents", "TaxCents", "TotalCents"],
-            position, orderId, v.Type, v.Reason, v.Comments, Timestamp(v.Date), Cents(v.Subtotal, "Subtotal"), Cents(v.Tax, "Tax"), Cents(v.Total, "Total"));
-
-    private static OrderRefund ReadOrderRefund(SqliteDataReader r) => new()
+    private void WriteOrderCancellation(OrderCancellation v, int position, SqliteTransaction transaction, int orderId)
     {
-        Type = Text(r, "Type"),
+        Insert("Cancellations", transaction, ["Position", "OrderId", "Status", "Reason", "Comments", "RequestedAt", "DecidedAt", "DecidedBy",
+                "RefundSubtotalCents", "RefundTaxCents", "RefundTotalCents", "PointsReversed", "PointsRestored"],
+            position, orderId, v.Status, v.Reason, v.Comments, Timestamp(v.RequestedAt), Timestamp(v.DecidedAt), v.DecidedBy,
+            Cents(v.RefundSubtotal, "RefundSubtotal"), Cents(v.RefundTax, "RefundTax"), Cents(v.RefundTotal, "RefundTotal"),
+            v.PointsReversed, v.PointsRestored);
+        for (var j = 0; j < v.Items.Count; j++)
+            Insert("CancellationItems", transaction, ["OrderId", "BookId", "Quantity", "Position"], orderId, v.Items[j].BookId, v.Items[j].Quantity, j);
+    }
+
+    private static OrderCancellation ReadOrderCancellation(SqliteDataReader r, IReadOnlyList<CancelledItem> items) => new()
+    {
+        Status = Text(r, "Status"),
         Reason = Text(r, "Reason"),
         Comments = OptionalText(r, "Comments"),
-        Date = Date(r, "Date"),
-        Subtotal = Money(r, "SubtotalCents"),
-        Tax = Money(r, "TaxCents"),
-        Total = Money(r, "TotalCents")
+        RequestedAt = Date(r, "RequestedAt"),
+        DecidedAt = OptionalText(r, "DecidedAt") is null ? null : Date(r, "DecidedAt"),
+        DecidedBy = OptionalText(r, "DecidedBy"),
+        Items = items,
+        RefundSubtotal = Money(r, "RefundSubtotalCents"),
+        RefundTax = Money(r, "RefundTaxCents"),
+        RefundTotal = Money(r, "RefundTotalCents"),
+        PointsReversed = Int(r, "PointsReversed"),
+        PointsRestored = Int(r, "PointsRestored")
     };
 
     private void WritePaymentMethod(PaymentMethod v, int position, SqliteTransaction transaction, int customerId) =>
@@ -332,7 +390,7 @@ CREATE UNIQUE INDEX IX_PaymentMethods_Default ON PaymentMethods(CustomerId) WHER
     {
         // Children first; historical book/customer identifiers intentionally have
         // no catalog/account FK where the legacy contract permits missing rows.
-        Execute("DELETE FROM RewardEntries; DELETE FROM Refunds; DELETE FROM OrderItems; DELETE FROM Orders; " +
+        Execute("DELETE FROM RewardEntries; DELETE FROM CancellationItems; DELETE FROM Cancellations; DELETE FROM OrderItems; DELETE FROM Orders; " +
             "DELETE FROM Favorites; DELETE FROM PaymentMethods; DELETE FROM Customers; DELETE FROM PromotionBooks; " +
             "DELETE FROM Promotions; DELETE FROM StaffAccounts; DELETE FROM Books; DELETE FROM StoreState;", transaction);
         Insert("StoreState", transaction, ["Id", "Version", "NextBookId", "NextOrderId", "NextCustomerId", "NextPromotionId", "NextStaffId"],
@@ -352,7 +410,7 @@ CREATE UNIQUE INDEX IX_PaymentMethods_Default ON PaymentMethods(CustomerId) WHER
             var order = state.Orders[i];
             WriteOrder(order, i, transaction);
             for (var j = 0; j < order.Items.Count; j++) WriteOrderItem(order.Items[j], j, transaction, order.Id);
-            if (order.Refund is not null) WriteOrderRefund(order.Refund, i, transaction, order.Id);
+            if (order.Cancellation is not null) WriteOrderCancellation(order.Cancellation, i, transaction, order.Id);
         }
         for (var i = 0; i < state.Promotions.Count; i++)
         {
@@ -380,11 +438,14 @@ CREATE UNIQUE INDEX IX_PaymentMethods_Default ON PaymentMethods(CustomerId) WHER
         state.Staff = Rows("StaffAccounts", transaction, ReadStaffAccount);
         state.Customers = Rows("Customers", transaction, ReadCustomer);
         var items = Rows("OrderItems", transaction, r => (OrderId: Int(r, "OrderId"), Item: ReadOrderItem(r))).ToLookup(x => x.OrderId, x => x.Item);
-        var refunds = Rows("Refunds", transaction, r => (OrderId: Int(r, "OrderId"), Refund: ReadOrderRefund(r))).ToDictionary(x => x.OrderId, x => x.Refund);
+        var cancelledItems = Rows("CancellationItems", transaction, r => (OrderId: Int(r, "OrderId"), Item: new CancelledItem { BookId = Int(r, "BookId"), Quantity = Int(r, "Quantity") }))
+            .ToLookup(x => x.OrderId, x => x.Item);
+        var cancellations = Rows("Cancellations", transaction, r => (OrderId: Int(r, "OrderId"), Cancellation: ReadOrderCancellation(r, cancelledItems[Int(r, "OrderId")].ToArray())))
+            .ToDictionary(x => x.OrderId, x => x.Cancellation);
         state.Orders = Rows("Orders", transaction, r => {
             var order = ReadOrder(r);
             // Items are init-only, so use an explicit copy with the loaded children.
-            return CopyOrderWithChildren(order, items[order.Id].ToArray(), refunds.GetValueOrDefault(order.Id));
+            return CopyOrderWithChildren(order, items[order.Id].ToArray(), cancellations.GetValueOrDefault(order.Id));
         });
         var cards = Rows("PaymentMethods", transaction, r => (CustomerId: Int(r, "CustomerId"), Card: ReadPaymentMethod(r))).ToLookup(x => x.CustomerId, x => x.Card);
         var favorites = Rows("Favorites", transaction, r => (CustomerId: Int(r, "CustomerId"), BookId: Int(r, "BookId"))).ToLookup(x => x.CustomerId, x => x.BookId);
@@ -399,7 +460,7 @@ CREATE UNIQUE INDEX IX_PaymentMethods_Default ON PaymentMethods(CustomerId) WHER
         return state;
     }
 
-    private static Order CopyOrderWithChildren(Order v, IReadOnlyList<OrderItem> items, OrderRefund? refund) => new()
+    private static Order CopyOrderWithChildren(Order v, IReadOnlyList<OrderItem> items, OrderCancellation? cancellation) => new()
     {
         Id = v.Id,
         RequestKey = v.RequestKey,
@@ -417,6 +478,6 @@ CREATE UNIQUE INDEX IX_PaymentMethods_Default ON PaymentMethods(CustomerId) WHER
         Tax = v.Tax,
         CustomerId = v.CustomerId,
         PaymentMethod = v.PaymentMethod,
-        Items = items, Refund = refund
+        Items = items, Cancellation = cancellation
     };
 }

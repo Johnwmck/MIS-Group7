@@ -168,7 +168,7 @@ def run(api, other, provider, books, check):
           'conflicting catalog ID and title require clarification without proposals')
     fixture('What are your return rules?', kind='question', topics=['returns'], tool=None)
     returns = api.chat('What are your return rules?')
-    check('30 days' in returns['reply'] and not returns['actions'],
+    check('7 days' in returns['reply'] and not returns['actions'],
           'recognized policy topic is grounded even when the provider omits a tool call')
     catalog=api.call('GET','/api/books')
     prices=sorted({b.get('salePrice') or b['price'] for b in catalog

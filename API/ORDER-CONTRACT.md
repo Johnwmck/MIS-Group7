@@ -46,8 +46,13 @@ reward ledger entries commit together. A failed save returns 503 and changes nei
 the SQLite database nor live state. Completed orders retain original prices, promotion names,
 list prices, savings, points, subtotal, tax, and total regardless of later catalog edits.
 Pre-membership/pre-tax historical orders retain their original totals and earn no
-retroactive points. Whole-order prototype refunds atomically restock inventory, reverse
-awards, and restore redemptions without changing the original receipt.
+retroactive points. Returns are not offered. Within 7 days a customer may request
+cancellation of the whole order or chosen books and copies
+(`POST /api/customers/me/orders/{id}/cancel` with `{ items: [{ bookId, quantity }] | null,
+reason, comments }`); the server saves the refund and point changes with the request.
+Nothing changes until an Admin decides (`POST /api/orders/{id}/cancellation/approve`
+or `/deny`). Approval atomically restocks the cancelled copies and applies the saved
+point changes without changing the original receipt; denial changes nothing else.
 
 A first successful submission returns **201**. The saved UUID, request fingerprint,
 and authenticated owner make an identical retry return **200 with the original order**,

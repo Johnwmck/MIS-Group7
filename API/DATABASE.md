@@ -33,7 +33,8 @@ schema or a versioned database missing its marker is rejected.
 | `StaffAccounts` | Unique username (ASCII case-insensitive SQL constraint; application validation also checks Unicode), hash, role, active flag and session stamp. |
 | `Orders` | Unique nullable checkout request key, fingerprint, owner ID, date, receipt totals, rewards and saved payment label. |
 | `OrderItems` | `(OrderId, BookId)` key, ordered title/price/promotion snapshots. Foreign key to order. |
-| `Refunds` | At most one whole-order refund per order, with date, reason and original amounts. Foreign key to order. |
+| `Cancellations` | At most one customer cancellation request per order: `Status` (`Pending`, `Approved` or `Denied`), reason, comments, requested time, the deciding Admin and time (null while pending), and the refund (`RefundSubtotalCents`, `RefundTaxCents`, `RefundTotalCents`) and points (`PointsReversed`, `PointsRestored`) worked out when it was requested. Only `Approved` rows restock and adjust points. Foreign key to order. Schema version 2 replaced the earlier `Refunds` table (its rows became approved whole-order cancellations); version 3 added partial cancellations. |
+| `CancellationItems` | Ordered `(OrderId, BookId)` books and copies in a cancellation; every book in full means the whole order. Foreign key to cancellation. |
 | `PaymentMethods` | `(CustomerId, Id)` key, ordered demo card summaries; one default per customer. Foreign key to customer. No full card numbers. |
 | `Favorites` | Ordered `(CustomerId, BookId)` associations, owned by customer. |
 | `Promotions` | Revision, exact percentage, inclusive start/exclusive end, eligibility and active flags. |
@@ -43,7 +44,7 @@ schema or a versioned database missing its marker is rejected.
 | `StoreMetadata` | Singleton initialization marker and import source/time. |
 
 Parent deletion cascades to owned child records. Order item book IDs intentionally
-have no catalog foreign key: deleted books remain on receipts and refunds skip their
+have no catalog foreign key: deleted books remain on receipts and cancellations skip their
 restocking under the existing policy. Favorites also retain deleted IDs internally;
 responses hide them and adding a favorite can prune them. Catalog deletion removes
 promotion links in the application and deactivates empty promotions. Imported dangling
@@ -85,10 +86,16 @@ FROM Books ORDER BY Id LIMIT 15;
 -- Historical receipt items survive catalog deletion. Null customer ID means guest.
 SELECT o.Id AS OrderId, o.Date, o.CustomerId, i.BookId, i.Title,
        i.Quantity, i.PriceCents AS PaidUnitCents, i.PromotionName,
-       o.SubtotalCents, o.TaxCents, o.TotalCents, r.Type AS RefundType
+       o.SubtotalCents, o.TaxCents, o.TotalCents, c.Status AS CancellationStatus
 FROM Orders o JOIN OrderItems i ON i.OrderId = o.Id
-LEFT JOIN Refunds r ON r.OrderId = o.Id
+LEFT JOIN Cancellations c ON c.OrderId = o.Id
 ORDER BY o.Id, i.Position;
+
+-- Each customer's cancellation tally (accepted cancellations only).
+SELECT o.CustomerId, count(*) AS CancelledOrders
+FROM Orders o JOIN Cancellations c ON c.OrderId = o.Id
+WHERE c.Status = 'Approved' AND o.CustomerId IS NOT NULL
+GROUP BY o.CustomerId;
 
 -- Rewards: signed entries include redemption and reversal history.
 SELECT CustomerId, OrderId, Kind, Points, Date

@@ -1,23 +1,18 @@
-// Customer account page: order history with returns and cancellations, saved
+// Customer account page: order history with cancellation requests, saved
 // payment methods, and account info. Logged-out visitors go to login.html.
 // Depends on customer-accounts.js, payment-cards.js, book-utils.js, reporting.js
-// (order rows, dates, status labels, receipt numbers), auth.js (navbar name),
-// and Bootstrap.
+// (order rows, dates, status labels), auth.js (navbar name), and Bootstrap.
 
-// --- Return policy (matches API/Services/OrderRefundPolicy.cs) ---
+// --- Cancellation policy (matches API/Services/OrderCancellationPolicy.cs) ---
+// Returns are not offered. Within 7 days a customer asks to cancel some or all
+// of an order's books, and an Admin accepts or denies the request.
 
-const RETURN_WINDOW_DAYS = 30;
-const OTHER_REFUND_REASON = 'Other';
-const REFUND_REASONS = {
-    Return: [
-        'Damaged or defective', 'Wrong item received', 'No longer needed',
-        'Ordered by mistake', 'Found a better price', 'Arrived too late', OTHER_REFUND_REASON
-    ],
-    Cancellation: [
-        'Ordered by mistake', 'No longer needed', 'Found a better price',
-        'Shipping takes too long', OTHER_REFUND_REASON
-    ]
-};
+const CANCELLATION_WINDOW_DAYS = 7;
+const OTHER_CANCEL_REASON = 'Other';
+const CANCEL_REASONS = [
+    'Ordered by mistake', 'No longer needed', 'Found a better price',
+    'Shipping takes too long', OTHER_CANCEL_REASON
+];
 
 // --- Page DOM references ---
 
@@ -32,18 +27,19 @@ const orderHistoryStatus = document.getElementById('orderHistoryStatus');
 const orderHistoryEmpty = document.getElementById('orderHistoryEmpty');
 const accountOrderList = document.getElementById('accountOrderList');
 
-const refundModalElement = document.getElementById('refundModal');
-const refundModal = bootstrap.Modal.getOrCreateInstance(refundModalElement);
-const refundForm = document.getElementById('refundForm');
-const refundModalTitle = document.getElementById('refundModalTitle');
-const refundSummary = document.getElementById('refundSummary');
-const refundItems = document.getElementById('refundItems');
-const refundReasonLabel = document.getElementById('refundReasonLabel');
-const refundReasonSelect = document.getElementById('refundReasonSelect');
-const refundCommentsInput = document.getElementById('refundCommentsInput');
-const refundCommentsHint = document.getElementById('refundCommentsHint');
-const refundError = document.getElementById('refundError');
-const refundSubmitButton = document.getElementById('refundSubmitButton');
+const cancelModalElement = document.getElementById('cancelModal');
+const cancelModal = bootstrap.Modal.getOrCreateInstance(cancelModalElement);
+const cancelForm = document.getElementById('cancelForm');
+const cancelModalTitle = document.getElementById('cancelModalTitle');
+const cancelSummary = document.getElementById('cancelSummary');
+const cancelWholeOrderInput = document.getElementById('cancelWholeOrderInput');
+const cancelItemList = document.getElementById('cancelItemList');
+const cancelRefundPreview = document.getElementById('cancelRefundPreview');
+const cancelReasonSelect = document.getElementById('cancelReasonSelect');
+const cancelCommentsInput = document.getElementById('cancelCommentsInput');
+const cancelCommentsHint = document.getElementById('cancelCommentsHint');
+const cancelError = document.getElementById('cancelError');
+const cancelSubmitButton = document.getElementById('cancelSubmitButton');
 
 const paymentMessage = document.getElementById('paymentMessage');
 const paymentStatus = document.getElementById('paymentStatus');
@@ -80,9 +76,9 @@ const passwordSaveButton = document.getElementById('passwordSaveButton');
 let accountCustomer = null;
 let accountOrders = [];
 let ordersLoading = false;
-// The order the return/cancel form is open for: { order, type, trigger, done }.
-let refundTarget = null;
-let refundBusy = false;
+// The order the cancel form is open for: { order, trigger, done }.
+let cancelTarget = null;
+let cancelBusy = false;
 let paymentMethods = [];
 let paymentBusy = false;
 
@@ -148,12 +144,20 @@ function formatTaxLabel(prefix, taxRate) {
 
 // --- Order history ---
 
-function getRefundDeadline(order) {
-    return new Date(new Date(order.date).getTime() + RETURN_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+function getCancellationDeadline(order) {
+    return new Date(new Date(order.date).getTime() + CANCELLATION_WINDOW_DAYS * 24 * 60 * 60 * 1000);
 }
 
-function canRefundOrder(order, now) {
-    return !order.refund && now <= getRefundDeadline(order);
+// One request per order, within the window.
+function canRequestCancellation(order, now) {
+    return !order.cancellation && now <= getCancellationDeadline(order);
+}
+
+function getStatusBadgeClass(order) {
+    if (!order.cancellation) return 'text-bg-success';
+    if (order.cancellation.status === 'Pending') return 'text-bg-warning';
+    if (order.cancellation.status === 'Approved') return 'text-bg-secondary';
+    return 'text-bg-danger';
 }
 
 function createCardHeader(titleText, badge, dateValue) {
@@ -167,7 +171,7 @@ function createCardHeader(titleText, badge, dateValue) {
 function createAccountOrderCard(order, now) {
     const card = createElement('article', 'card mb-3 account-order');
     const status = getOrderStatusLabel(order);
-    const badge = createElement('span', 'badge ' + (order.refund ? 'text-bg-secondary' : 'text-bg-success'), status);
+    const badge = createElement('span', 'badge ' + getStatusBadgeClass(order), status);
 
     const body = createElement('div', 'card-body');
     getOrderItems(order).forEach(function (item) {
@@ -184,93 +188,57 @@ function createAccountOrderCard(order, now) {
     if (order.paymentMethod) {
         body.appendChild(createElement('p', 'text-muted small text-end mb-0 mt-2', 'Demo card: ' + order.paymentMethod));
     }
+    const cancellation = order.cancellation;
+    if (cancellation) {
+        body.appendChild(createElement('p', 'small text-muted text-break mb-0 mt-2',
+            'Cancellation reason: ' + cancellation.reason +
+            (cancellation.comments ? ' (' + cancellation.comments + ')' : '')));
+    }
 
     const footer = createElement('div', 'card-footer d-flex flex-wrap justify-content-between align-items-center gap-2');
-    const deadline = formatLongDate(getRefundDeadline(order));
-    if (order.refund) {
+    const deadline = formatLongDate(getCancellationDeadline(order));
+    const whole = cancellation && isWholeOrderCancellation(order);
+    const books = cancellation ? (whole ? 'the whole order' : formatCancelledItems(order)) : '';
+    if (cancellation && cancellation.status === 'Pending') {
         footer.appendChild(createElement('span', 'text-muted',
-            status + ' on ' + formatLongDate(order.refund.date) + '. See receipt ' +
-            getRefundReceiptNumber(order) + '.'));
-    } else if (canRefundOrder(order, now)) {
-        footer.appendChild(createElement('span', 'text-muted', 'Return or cancel by ' + deadline));
-        const actions = createElement('div', 'd-flex gap-2');
-        const returnButton = createButton('btn btn-sm btn-outline-primary', 'Return Order', function () {
-            openRefundForm(order, 'Return', returnButton);
-        });
+            'You asked to cancel ' + books + ' on ' + formatLongDate(cancellation.requestedAt) +
+            '. It is waiting for review. Refund if accepted: ' + currencyFormatter.format(cancellation.refundTotal) + '.'));
+    } else if (cancellation && cancellation.status === 'Approved') {
+        footer.appendChild(createElement('span', 'text-muted',
+            (whole ? 'Cancelled' : 'Partially cancelled (' + books + ')') + ' on ' +
+            formatLongDate(cancellation.decidedAt) + '. A demo refund of ' +
+            currencyFormatter.format(cancellation.refundTotal) + ' was recorded for ' +
+            (order.paymentMethod || 'the original demo payment') + '. No money moves.'));
+    } else if (cancellation) {
+        footer.appendChild(createElement('span', 'text-muted',
+            'Your cancellation request was denied on ' + formatLongDate(cancellation.decidedAt) +
+            '. The order stays as it is.'));
+    } else if (canRequestCancellation(order, now)) {
+        footer.appendChild(createElement('span', 'text-muted', 'You can ask to cancel by ' + deadline));
         const cancelButton = createButton('btn btn-sm btn-outline-danger', 'Cancel Order', function () {
-            openRefundForm(order, 'Cancellation', cancelButton);
+            openCancelForm(order, cancelButton);
         });
-        returnButton.setAttribute('aria-label', 'Return order #' + order.id);
         cancelButton.setAttribute('aria-label', 'Cancel order #' + order.id);
-        actions.append(returnButton, cancelButton);
-        footer.appendChild(actions);
+        footer.appendChild(cancelButton);
     } else {
         footer.appendChild(createElement('span', 'text-muted',
-            'The ' + RETURN_WINDOW_DAYS + '-day return window closed on ' + deadline + '.'));
+            'The ' + CANCELLATION_WINDOW_DAYS + '-day cancellation window closed on ' + deadline + '.'));
     }
 
     card.append(createCardHeader('Order #' + order.id, badge, order.date), body, footer);
     return card;
 }
 
-// The new receipt that a return or cancellation adds to the history.
-function createRefundReceiptCard(order) {
-    const refund = order.refund;
-    const card = createElement('article', 'card mb-3 account-receipt');
-    const title = (refund.type === 'Return' ? 'Return' : 'Cancellation') + ' Receipt ' +
-        getRefundReceiptNumber(order);
-
-    const body = createElement('div', 'card-body');
-    body.appendChild(createElement('p', 'mb-2',
-        'For order #' + order.id + ', placed ' + formatLongDate(order.date) + '.'));
-    getOrderItems(order).forEach(function (item) {
-        body.appendChild(createOrderItemRow(item));
-    });
-    body.appendChild(createTotalsBlock([
-        ['Subtotal refunded', currencyFormatter.format(refund.subtotal)],
-        [formatTaxLabel('Sales tax refunded', getOrderTotals(order).taxRate), currencyFormatter.format(refund.tax)],
-        ['Total refunded', currencyFormatter.format(refund.total)]
-    ]));
-    body.appendChild(createElement('p', 'text-muted small text-end mt-2 mb-3',
-        'Demo refund recorded for ' + (order.paymentMethod || 'the original demo payment') + '. No money moves.'));
-
-    const details = createElement('dl', 'row small mb-0');
-    details.append(
-        createElement('dt', 'col-sm-3', 'Reason'),
-        createElement('dd', 'col-sm-9 mb-1', refund.reason));
-    if (refund.comments) {
-        details.append(
-            createElement('dt', 'col-sm-3', 'Comments'),
-            createElement('dd', 'col-sm-9 mb-0 text-break', refund.comments));
-    }
-    body.appendChild(details);
-
-    card.append(createCardHeader(title, createElement('span', 'badge text-bg-dark', 'Refund'), refund.date), body);
-    return card;
-}
-
-// Orders and their refund receipts, newest first, so a new receipt is on top.
+// Orders newest first. The cancellation tally is shown to Admins only.
 function renderOrders() {
     const now = new Date();
-    const entries = [];
-
-    accountOrders.forEach(function (order) {
-        entries.push({
-            date: new Date(order.date),
-            render: function () { return createAccountOrderCard(order, now); }
-        });
-        if (order.refund) {
-            entries.push({
-                date: new Date(order.refund.date),
-                render: function () { return createRefundReceiptCard(order); }
-            });
-        }
+    const orders = accountOrders.slice().sort(function (a, b) {
+        return new Date(b.date) - new Date(a.date);
     });
-    entries.sort(function (a, b) { return b.date - a.date; });
 
     accountOrderList.innerHTML = '';
-    entries.forEach(function (entry) {
-        accountOrderList.appendChild(entry.render());
+    orders.forEach(function (order) {
+        accountOrderList.appendChild(createAccountOrderCard(order, now));
     });
     orderHistoryStatus.classList.add('d-none');
     orderHistoryEmpty.classList.toggle('d-none', accountOrders.length > 0);
@@ -295,92 +263,202 @@ async function refreshOrders() {
     }
 }
 
-// --- Return / cancel form ---
+// --- Cancel form ---
+// The customer picks the books (or the whole order) and says why; an Admin
+// then accepts or denies the request.
 
-function openRefundForm(order, type, trigger) {
-    const isReturn = type === 'Return';
-    const totals = getOrderTotals(order);
-    refundTarget = { order: order, type: type, trigger: trigger, done: false };
+// The refund preview, in whole cents. Matches CalculateRefund in
+// API/Services/OrderCancellationPolicy.cs; the server's figure is final.
+function calculateCancelRefund(order, selection) {
+    const items = getOrderItems(order);
+    const toCents = function (value) { return Math.round((value || 0) * 100); };
+    const chosen = function (bookId) {
+        const item = selection.find(function (item) { return item.bookId === bookId; });
+        return item ? item.quantity : 0;
+    };
+    const subtotal = toCents(order.subtotal ?? order.total);
+    const tax = toCents(order.tax);
+    const total = toCents(order.total);
+    const earned = order.pointsEarned || 0;
+    const redeemed = order.pointsRedeemed || 0;
 
-    refundModalTitle.textContent = (isReturn ? 'Return' : 'Cancel') + ' Order #' + order.id;
-    refundReasonLabel.textContent = isReturn
-        ? 'Why are you returning this order?'
-        : 'Why are you cancelling this order?';
-    refundSubmitButton.textContent = isReturn ? 'Submit Return' : 'Cancel Order';
-    refundSummary.textContent = 'Record a demo refund of ' + currencyFormatter.format(totals.total) +
-        (totals.tax > 0 ? ', including ' + currencyFormatter.format(totals.tax) + ' sales tax,' : '') +
-        ' to ' + (order.paymentMethod || 'your original payment method') + '.';
+    if (items.every(function (line) { return chosen(line.bookId) === line.quantity; })) {
+        return { subtotal: subtotal, tax: tax, total: total, pointsReversed: earned, pointsRestored: redeemed };
+    }
+    // The customer pays for what they keep: same unit prices, redeemed rewards
+    // applied to the kept books first, tax recalculated (rounded half up).
+    const keptMerchandise = items.reduce(function (sum, line) {
+        return sum + toCents(line.price) * (line.quantity - chosen(line.bookId));
+    }, 0);
+    const discount = toCents(order.rewardDiscount);
+    const keptDiscount = Math.min(discount, keptMerchandise);
+    const keptSubtotal = keptMerchandise - keptDiscount;
+    const keptTax = Math.floor((keptSubtotal * Math.round((order.taxRate || 0) * 10000) + 5000) / 10000);
+    const keptEarned = earned === 0 ? 0 : Math.min(earned, Math.floor(keptSubtotal / 100));
+    return {
+        subtotal: subtotal - keptSubtotal,
+        tax: tax - keptTax,
+        total: total - keptSubtotal - keptTax,
+        pointsReversed: earned - keptEarned,
+        pointsRestored: Math.min(redeemed, Math.floor((discount - keptDiscount) / 500) * 100)
+    };
+}
 
-    refundItems.innerHTML = '';
-    getOrderItems(order).forEach(function (item) {
-        refundItems.appendChild(createElement('li', '', item.quantity + ' × ' + item.title));
+// The checked books and copies: [{ bookId, quantity }].
+function readCancelSelection() {
+    return Array.from(cancelItemList.querySelectorAll('.cancel-item')).filter(function (row) {
+        return row.querySelector('input[type="checkbox"]').checked;
+    }).map(function (row) {
+        return { bookId: Number(row.dataset.bookId), quantity: Number(row.querySelector('select').value) };
+    });
+}
+
+function updateCancelPreview() {
+    const order = cancelTarget.order;
+    const selection = readCancelSelection();
+    cancelItemList.querySelectorAll('.cancel-item').forEach(function (row) {
+        row.querySelector('select').disabled = !row.querySelector('input[type="checkbox"]').checked;
+    });
+    cancelWholeOrderInput.checked = getOrderItems(order).every(function (line) {
+        return selection.some(function (item) { return item.bookId === line.bookId && item.quantity === line.quantity; });
     });
 
-    refundReasonSelect.innerHTML = '';
-    refundReasonSelect.appendChild(new Option('Choose a reason', ''));
-    REFUND_REASONS[type].forEach(function (reason) {
-        refundReasonSelect.appendChild(new Option(reason, reason));
+    if (selection.length === 0) {
+        cancelRefundPreview.textContent = 'Choose at least one book to cancel.';
+        return;
+    }
+    const refund = calculateCancelRefund(order, selection);
+    const points = [];
+    if (refund.pointsReversed > 0) points.push(refund.pointsReversed + ' earned points removed');
+    if (refund.pointsRestored > 0) points.push(refund.pointsRestored + ' redeemed points returned');
+    cancelRefundPreview.textContent = 'Refund if accepted: ' + currencyFormatter.format(refund.total / 100) +
+        (refund.tax > 0 ? ' (including ' + currencyFormatter.format(refund.tax / 100) + ' sales tax)' : '') + '.' +
+        (points.length ? ' Points: ' + points.join(', ') + '.' : '');
+}
+
+// One row per book: a checkbox and how many copies (all of them to start).
+function createCancelItemRow(line) {
+    const id = 'cancelItem' + line.bookId;
+    const row = createElement('div', 'cancel-item d-flex flex-wrap align-items-center gap-2');
+    row.dataset.bookId = line.bookId;
+
+    const checkbox = createElement('input', 'form-check-input mt-0');
+    checkbox.type = 'checkbox';
+    checkbox.id = id;
+    checkbox.checked = true;
+    const label = createElement('label', 'form-check-label flex-grow-1', line.title + ' ');
+    label.htmlFor = id;
+    label.appendChild(createElement('span', 'text-muted small', '(' + currencyFormatter.format(line.price) + ' each)'));
+
+    const copies = createElement('select', 'form-select form-select-sm w-auto');
+    copies.setAttribute('aria-label', 'Copies of ' + line.title + ' to cancel');
+    for (let count = 1; count <= line.quantity; count++) copies.appendChild(new Option(String(count), String(count)));
+    copies.value = String(line.quantity);
+    copies.hidden = line.quantity === 1;
+
+    checkbox.addEventListener('change', updateCancelPreview);
+    copies.addEventListener('change', updateCancelPreview);
+    row.append(checkbox, label, copies,
+        createElement('span', 'text-muted small', line.quantity === 1 ? '1 copy' : 'of ' + line.quantity));
+    return row;
+}
+
+// Checking it selects every copy of every book; unchecking clears the list.
+cancelWholeOrderInput.addEventListener('change', function () {
+    const whole = cancelWholeOrderInput.checked;
+    cancelItemList.querySelectorAll('.cancel-item').forEach(function (row) {
+        const copies = row.querySelector('select');
+        row.querySelector('input[type="checkbox"]').checked = whole;
+        copies.value = copies.options[copies.options.length - 1].value;
     });
-    refundCommentsInput.value = '';
-    updateRefundCommentsHint();
-    showAlert(refundError, '');
-    refundModal.show();
+    updateCancelPreview();
+});
+
+function openCancelForm(order, trigger) {
+    cancelTarget = { order: order, trigger: trigger, done: false };
+
+    cancelModalTitle.textContent = 'Cancel Order #' + order.id;
+    cancelSummary.textContent = 'An administrator will review your request. Any refund is recorded for ' +
+        (order.paymentMethod || 'your original payment method') + '. No money moves.';
+
+    cancelItemList.innerHTML = '';
+    getOrderItems(order).forEach(function (line) {
+        cancelItemList.appendChild(createCancelItemRow(line));
+    });
+    cancelWholeOrderInput.checked = true;
+    updateCancelPreview();
+
+    cancelReasonSelect.innerHTML = '';
+    cancelReasonSelect.appendChild(new Option('Choose a reason', ''));
+    CANCEL_REASONS.forEach(function (reason) {
+        cancelReasonSelect.appendChild(new Option(reason, reason));
+    });
+    cancelCommentsInput.value = '';
+    updateCancelCommentsHint();
+    showAlert(cancelError, '');
+    cancelModal.show();
 }
 
 // Comments are required only for "Other".
-function updateRefundCommentsHint() {
-    const required = refundReasonSelect.value === OTHER_REFUND_REASON;
-    refundCommentsInput.required = required;
-    refundCommentsHint.textContent = required ? '(required)' : '(optional)';
+function updateCancelCommentsHint() {
+    const required = cancelReasonSelect.value === OTHER_CANCEL_REASON;
+    cancelCommentsInput.required = required;
+    cancelCommentsHint.textContent = required ? '(required)' : '(optional)';
 }
 
-refundReasonSelect.addEventListener('change', updateRefundCommentsHint);
+cancelReasonSelect.addEventListener('change', updateCancelCommentsHint);
 
-refundModalElement.addEventListener('shown.bs.modal', function () {
-    refundReasonSelect.focus();
+cancelModalElement.addEventListener('shown.bs.modal', function () {
+    cancelReasonSelect.focus();
 });
 
-// After a refund the order card is redrawn, so focus moves to the success
+// After a request the order card is redrawn, so focus moves to the success
 // message; otherwise it returns to the button that opened the form.
-refundModalElement.addEventListener('hide.bs.modal', function (event) {
-    if (refundBusy && !refundTarget?.done) event.preventDefault();
+cancelModalElement.addEventListener('hide.bs.modal', function (event) {
+    if (cancelBusy && !cancelTarget?.done) event.preventDefault();
 });
 
-refundModalElement.addEventListener('hidden.bs.modal', function () {
-    if (refundTarget && refundTarget.done) {
+cancelModalElement.addEventListener('hidden.bs.modal', function () {
+    if (cancelTarget && cancelTarget.done) {
         orderMessage.focus();
-    } else if (refundTarget && refundTarget.trigger.isConnected) {
-        refundTarget.trigger.focus();
+    } else if (cancelTarget && cancelTarget.trigger.isConnected) {
+        cancelTarget.trigger.focus();
     }
-    refundTarget = null;
+    cancelTarget = null;
 });
 
-refundForm.addEventListener('submit', async function (event) {
+cancelForm.addEventListener('submit', async function (event) {
     event.preventDefault();
-    if (refundBusy || !refundTarget) return;
+    if (cancelBusy || !cancelTarget) return;
 
-    const target = refundTarget;
-    const reason = refundReasonSelect.value;
-    const comments = refundCommentsInput.value.trim();
+    const target = cancelTarget;
+    const selection = readCancelSelection();
+    const reason = cancelReasonSelect.value;
+    const comments = cancelCommentsInput.value.trim();
 
+    if (selection.length === 0) {
+        showAlert(cancelError, 'Choose at least one book to cancel.');
+        cancelWholeOrderInput.focus();
+        return;
+    }
     if (!reason) {
-        showAlert(refundError, 'Choose a reason from the list.');
-        refundReasonSelect.focus();
+        showAlert(cancelError, 'Choose a reason from the list.');
+        cancelReasonSelect.focus();
         return;
     }
-    if (reason === OTHER_REFUND_REASON && !comments) {
-        showAlert(refundError, 'Describe your reason when you choose Other.');
-        refundCommentsInput.focus();
+    if (reason === OTHER_CANCEL_REASON && !comments) {
+        showAlert(cancelError, 'Describe your reason when you choose Other.');
+        cancelCommentsInput.focus();
         return;
     }
 
-    refundBusy = true;
-    refundSubmitButton.disabled = true;
-    showAlert(refundError, '');
+    cancelBusy = true;
+    cancelSubmitButton.disabled = true;
+    showAlert(cancelError, '');
 
     try {
-        const updated = await refundCustomerOrderInApi(target.order.id, {
-            type: target.type,
+        const updated = await requestOrderCancellationInApi(target.order.id, {
+            items: selection,
             reason: reason,
             comments: comments || null
         });
@@ -388,20 +466,19 @@ refundForm.addEventListener('submit', async function (event) {
             return order.id === updated.id ? updated : order;
         });
         renderOrders();
-        refreshRewards();
-        showAlert(orderMessage, 'Order #' + updated.id + ' was ' +
-            getOrderStatusLabel(updated).toLowerCase() + '. Your refund receipt ' +
-            getRefundReceiptNumber(updated) + ' is now at the top of your order history.', 'success');
+        showAlert(orderMessage, 'Your request to cancel ' +
+            (isWholeOrderCancellation(updated) ? 'order #' + updated.id : formatCancelledItems(updated) + ' from order #' + updated.id) +
+            ' was sent. An administrator will accept or deny it.', 'success');
         target.done = true;
-        refundModal.hide();
+        cancelModal.hide();
     } catch (error) {
         if (redirectIfLoggedOut(error)) return;
-        showAlert(refundError, error.message);
-        // Already refunded, past the window, or gone: show the server's current history.
+        showAlert(cancelError, error.message);
+        // Already requested, past the window, or gone: show the server's current history.
         if (error.status === 404 || error.status === 409) refreshOrders();
     } finally {
-        refundBusy = false;
-        refundSubmitButton.disabled = false;
+        cancelBusy = false;
+        cancelSubmitButton.disabled = false;
     }
 });
 
